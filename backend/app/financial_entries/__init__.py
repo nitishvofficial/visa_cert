@@ -1,0 +1,1 @@
+"""Financial entries domain package."""

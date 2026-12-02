@@ -1,0 +1,311 @@
+/**
+ * VisaCert Studio — Synthetic Demonstration Profiles (R-DEMO-001)
+ * Strictly fictional data for CA workflow testing & stakeholder demonstrations.
+ */
+
+import type { WizardDraftPayload } from './types.ts';
+
+export function createStudentDemoProfile(): WizardDraftPayload {
+  const today = new Date().toISOString().split('T')[0];
+  return {
+    version: '2.0.0',
+    lastSavedAt: new Date().toISOString(),
+    certificateId: 'cert-demo-student',
+    clientId: 'client-demo-student',
+    isDemoProfile: true,
+    hasBeenGenerated: false,
+    activeStep: 'preview',
+    certificateType: 'student_visa',
+    caDetails: {
+      caName: 'CA. Vikramaditya Rao',
+      capacity: 'partner',
+      membershipNumber: '214598',
+      firmName: 'Rao & Deshmukh Chartered Accountants',
+      firmRegistrationNumber: '014892S',
+      registeredAddress: 'Suite 404, Somajiguda Chambers, Hyderabad, Telangana 500082',
+      dateOfReport: today,
+      place: 'Hyderabad',
+      udin: '26214598DEMO000123',
+    },
+    currencyDetails: {
+      proposedCountryOfVisit: 'United States',
+      currencyCode: 'USD',
+      currencyName: 'US Dollar',
+      currencySymbol: '$',
+      exchangeRateINR: 84.5,
+      displayFormula: '1 USD = INR 84.50',
+    },
+    exchangeRateMeta: {
+      currencyCode: 'USD',
+      exchangeRateINR: 84.5,
+      rateDirection: 'INR_PER_FC',
+      effectiveDate: today,
+      source: 'SBI TT Buying Reference (Demo)',
+      manualOverrideReason: '',
+    },
+    studentClientDetails: {
+      certificateType: 'student_visa',
+      applicantName: 'Aarav Demo Verma',
+      relationshipPrefix: 'S/o',
+      relativeName: 'Raghavendra Demo Verma',
+      residentialAddress: 'Plot 42, Jubilee Enclave, Madhapur, Hyderabad 500081',
+      passportNumber: 'Z9901122',
+      educationLoanAvailed: true,
+    },
+    touristClientDetails: {
+      certificateType: 'tourist_visa',
+      applicants: [
+        {
+          id: 'app-demo-1',
+          fullName: '',
+          relationshipToInviter: 'Father',
+          passportNumber: '',
+        },
+      ],
+      permanentAddress: '',
+      inviterName: '',
+      inviterGender: 'male',
+      inviterForeignAddress: '',
+      purposeOfVisit: 'tourist_visa',
+      inviterStatus: 'employed',
+      employmentDetails: {
+        designation: '',
+        companyName: '',
+        companyAddress: '',
+      },
+    },
+    annexures: {
+      immovableProperties: [
+        {
+          id: 'demo-prop-1',
+          propertyType: 'Residential Villa',
+          measurement: '2,800 sq.ft',
+          address: 'Plot 42, Madhapur, Hyderabad',
+          heldInNameOf: 'Raghavendra Demo Verma',
+          relationshipWithApplicant: 'Father',
+          ownershipPercentage: 100,
+          amountINR: 18500000,
+          amountFC: 218934.91,
+        },
+        {
+          id: 'demo-prop-2',
+          propertyType: 'Open Residential Plot',
+          measurement: '300 sq.yards',
+          address: 'Shamshabad Venture, Rangareddy',
+          heldInNameOf: 'Lakshmi Demo Verma',
+          relationshipWithApplicant: 'Mother',
+          ownershipPercentage: 100,
+          amountINR: 6500000,
+          amountFC: 76923.08,
+        },
+      ],
+      bankBalances: [
+        {
+          id: 'demo-bank-1',
+          accountType: 'fixed_deposit',
+          bankName: 'State Bank of India',
+          accountNumber: 'FD-XXXX4419',
+          ownershipPercentage: 100,
+          amountINR: 4200000,
+          amountFC: 49704.14,
+        },
+        {
+          id: 'demo-bank-2',
+          accountType: 'savings_account',
+          bankName: 'HDFC Bank',
+          accountNumber: 'SB-XXXX8810',
+          ownershipPercentage: 100,
+          amountINR: 1150000,
+          amountFC: 13609.47,
+        },
+      ],
+      annualIncomes: [
+        {
+          id: 'demo-inc-1',
+          category: 'salary_income',
+          earnedBy: 'Father (ITR AY 2026-27)',
+          ownershipPercentage: 100,
+          amountINR: 2450000,
+          amountFC: 28994.08,
+        },
+      ],
+      educationLoans: [
+        {
+          id: 'demo-loan-1',
+          bankName: 'State Bank of India',
+          accountNumber: 'EDU-SAN-77412',
+          branch: 'Madhapur Branch, Hyderabad',
+          loanHeldInNameOf: 'Aarav Demo Verma & Raghavendra Demo Verma',
+          ownershipPercentage: 100,
+          amountINR: 4500000,
+          amountFC: 53254.44,
+        },
+      ],
+      familySavings: [
+        {
+          id: 'demo-sav-1',
+          category: 'pf_balance',
+          particulars: 'EPF Passbook Ref AP/HYD/00912/44',
+          ownershipPercentage: 100,
+          amountINR: 1850000,
+          amountFC: 21893.49,
+        },
+        {
+          id: 'demo-sav-2',
+          category: 'gold',
+          particulars: 'Gold Ornaments (180 grams, Valuation Report)',
+          ownershipPercentage: 100,
+          amountINR: 1350000,
+          amountFC: 15976.33,
+        },
+      ],
+    },
+    reviewDecision: {
+      status: 'pending',
+      reviewedBy: '',
+      notes: '',
+      checklistConfirmed: false,
+    },
+  };
+}
+
+export function createTouristDemoProfile(): WizardDraftPayload {
+  const today = new Date().toISOString().split('T')[0];
+  return {
+    version: '2.0.0',
+    lastSavedAt: new Date().toISOString(),
+    certificateId: 'cert-demo-tourist',
+    clientId: 'client-demo-tourist',
+    isDemoProfile: true,
+    hasBeenGenerated: false,
+    activeStep: 'preview',
+    certificateType: 'tourist_visa',
+    caDetails: {
+      caName: 'CA. Meenakshi Iyer',
+      capacity: 'individual',
+      membershipNumber: '198432',
+      firmName: 'Meenakshi Iyer & Co.',
+      firmRegistrationNumber: '',
+      registeredAddress: '14 Cathedral Road, Gopalapuram, Chennai, Tamil Nadu 600086',
+      dateOfReport: today,
+      place: 'Chennai',
+      udin: '26198432DEMO000987',
+    },
+    currencyDetails: {
+      proposedCountryOfVisit: 'United Kingdom',
+      currencyCode: 'GBP',
+      currencyName: 'British Pound',
+      currencySymbol: '£',
+      exchangeRateINR: 108.2,
+      displayFormula: '1 GBP = INR 108.20',
+    },
+    exchangeRateMeta: {
+      currencyCode: 'GBP',
+      exchangeRateINR: 108.2,
+      rateDirection: 'INR_PER_FC',
+      effectiveDate: today,
+      source: 'RBI Reference Rate (Demo)',
+      manualOverrideReason: '',
+    },
+    studentClientDetails: {
+      certificateType: 'student_visa',
+      applicantName: '',
+      relationshipPrefix: 'S/o',
+      relativeName: '',
+      residentialAddress: '',
+      passportNumber: '',
+      educationLoanAvailed: false,
+    },
+    touristClientDetails: {
+      certificateType: 'tourist_visa',
+      applicants: [
+        {
+          id: 'app-demo-t1',
+          fullName: 'Mr. Subramanian Demo Krishnan',
+          relationshipToInviter: 'Father',
+          passportNumber: 'T9911001',
+        },
+        {
+          id: 'app-demo-t2',
+          fullName: 'Mrs. Kavitha Demo Krishnan',
+          relationshipToInviter: 'Mother',
+          passportNumber: 'V9911002',
+        },
+      ],
+      permanentAddress: '28 Indira Nagar, Adyar, Chennai, Tamil Nadu 600020',
+      inviterName: 'Ananya Demo Krishnan',
+      inviterGender: 'female',
+      inviterForeignAddress: '45 Canary Wharf Crescent, London E14 5AB, United Kingdom',
+      purposeOfVisit: 'convocation_ceremony',
+      purposeOfVisitOther: '',
+      inviterStatus: 'employed',
+      employmentDetails: {
+        designation: 'Senior Financial Analyst',
+        companyName: 'Thames FinTech Advisory Ltd.',
+        companyAddress: '1 Canada Square, Canary Wharf, London E14 5AB',
+      },
+    },
+    annexures: {
+      immovableProperties: [
+        {
+          id: 'demo-t-prop-1',
+          propertyType: 'Independent House',
+          measurement: '2,200 sq.ft',
+          address: '28 Indira Nagar, Adyar, Chennai',
+          heldInNameOf: 'Mr. Subramanian Demo Krishnan',
+          relationshipWithApplicant: 'Self',
+          ownershipPercentage: 100,
+          amountINR: 14200000,
+          amountFC: 131238.45,
+        },
+      ],
+      bankBalances: [
+        {
+          id: 'demo-t-bank-1',
+          accountType: 'fixed_deposit',
+          bankName: 'Indian Bank',
+          accountNumber: 'FDR-XXXX5521',
+          ownershipPercentage: 100,
+          amountINR: 2800000,
+          amountFC: 25878.0,
+        },
+        {
+          id: 'demo-t-bank-2',
+          accountType: 'savings_account',
+          bankName: 'ICICI Bank',
+          accountNumber: 'SB-XXXX3309',
+          ownershipPercentage: 100,
+          amountINR: 950000,
+          amountFC: 8780.04,
+        },
+      ],
+      annualIncomes: [
+        {
+          id: 'demo-t-inc-1',
+          category: 'rental_income',
+          earnedBy: 'Mr. Subramanian Demo Krishnan',
+          ownershipPercentage: 100,
+          amountINR: 780000,
+          amountFC: 7208.87,
+        },
+      ],
+      educationLoans: [],
+      familySavings: [
+        {
+          id: 'demo-t-sav-1',
+          category: 'shares',
+          particulars: 'Demat Holdings NSDL XXXX8821',
+          ownershipPercentage: 100,
+          amountINR: 1650000,
+          amountFC: 15249.54,
+        },
+      ],
+    },
+    reviewDecision: {
+      status: 'pending',
+      reviewedBy: '',
+      notes: '',
+      checklistConfirmed: false,
+    },
+  };
+}

@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-serif: Georgia, "Times New Roman", Cambria, serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: #F5F5F7;
+    color-scheme: light;
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #F5F5F7;
+    color: #1D1D1F;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  a {
+    color: #0071E3;
+    transition: color 150ms ease;
+  }
+
+  a:hover {
+    color: #0077ED;
+    text-decoration: underline;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #0071E3;
+    outline-offset: 2px;
+  }
+}
+
+/* Tabular Numerics for Financial Calculations */
+.tabular-nums,
+.table-amount,
+.summary-amounts,
+input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean Apple-Inspired Surface Cards */
+.pro-card,
+.surface-card {
+  background-color: #FFFFFF;
+  border: 1px solid #E5E5EA;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px rgba(0, 0, 0, 0.02);
+}
+
+/* Subtle Editorial Atmospheric Grid & Tab Reveal */
+.landing-editorial-grid {
+  background-image:
+    linear-gradient(to right, rgba(29, 29, 31, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(29, 29, 31, 0.035) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+@keyframes folioTabReveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.landing-tab-panel {
+  animation: folioTabReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-tab-panel {
+    animation: none;
+  }
+}
+
+/* Statutory Print Styles: Clean White A4 Sheet */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 16mm 14mm;
+  }
+
+  aside,
+  header,
+  nav,
+  footer,
+  .no-print,
+  button,
+  .action-bar,
+  .storage-alert-bar {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  main,
+  .print-container {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    font-size: 10.5pt !important;
+    line-height: 1.55 !important;
+    color: #000000 !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-break-before {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
