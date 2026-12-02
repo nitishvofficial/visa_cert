@@ -31,6 +31,7 @@ import {
 } from '../../../domain/rules/certificate-rules.ts';
 import {
   buildRowPayloadFromCandidate,
+  candidateFingerprint,
   parseStructuredFinancialTextImport,
   validateAndDecodeTxtBytes,
   validateStructuredCandidateWithZod,
@@ -148,10 +149,40 @@ export const AnnexuresStep: React.FC = () => {
       updatePreviewCandidate(cand.id, (c) => ({ ...c, validationErrors: errors }));
       return;
     }
+    const acceptedFp = candidateFingerprint(
+      cand.targetAnnexure,
+      cand.primaryLabel,
+      cand.amountINR,
+      cand.fields.accountNumber
+    );
     appendAnnexureRows(cand.targetAnnexure, [buildRowPayloadFromCandidate(cand)]);
     setImportResult((prev) =>
       prev
-        ? { ...prev, candidates: prev.candidates.filter((c) => c.id !== cand.id) }
+        ? {
+            ...prev,
+            candidates: prev.candidates
+              .filter((c) => c.id !== cand.id)
+              .map((c) => {
+                const fp = candidateFingerprint(
+                  c.targetAnnexure,
+                  c.primaryLabel,
+                  c.amountINR,
+                  c.fields.accountNumber
+                );
+                if (!c.isDuplicate && c.amountINR !== null && fp === acceptedFp) {
+                  return {
+                    ...c,
+                    isDuplicate: true,
+                    selected: false,
+                    warnings: [
+                      ...c.warnings,
+                      'Duplicate detected: matching row was just accepted into the annexure.',
+                    ],
+                  };
+                }
+                return c;
+              }),
+          }
         : null
     );
     setImportedNotice(
@@ -170,22 +201,55 @@ export const AnnexuresStep: React.FC = () => {
   const handleAcceptAllValid = () => {
     if (!importResult) return;
     const validCands = importResult.candidates.filter(
-      (c) => c.validationErrors.length === 0 && !c.isDuplicate
+      (c) => c.validationErrors.length === 0 && !c.isDuplicate && !c.isAmbiguous
     );
     if (validCands.length === 0) return;
 
     const grouped = new Map<ImportTargetAnnexure, Array<Record<string, unknown>>>();
+    const acceptedFingerprints = new Set<string>();
     validCands.forEach((cand) => {
       const list = grouped.get(cand.targetAnnexure) || [];
       list.push(buildRowPayloadFromCandidate(cand));
       grouped.set(cand.targetAnnexure, list);
+      acceptedFingerprints.add(
+        candidateFingerprint(
+          cand.targetAnnexure,
+          cand.primaryLabel,
+          cand.amountINR,
+          cand.fields.accountNumber
+        )
+      );
     });
     grouped.forEach((rows, target) => appendAnnexureRows(target, rows));
 
     const acceptedIds = new Set(validCands.map((c) => c.id));
     setImportResult((prev) =>
       prev
-        ? { ...prev, candidates: prev.candidates.filter((c) => !acceptedIds.has(c.id)) }
+        ? {
+            ...prev,
+            candidates: prev.candidates
+              .filter((c) => !acceptedIds.has(c.id))
+              .map((c) => {
+                const fp = candidateFingerprint(
+                  c.targetAnnexure,
+                  c.primaryLabel,
+                  c.amountINR,
+                  c.fields.accountNumber
+                );
+                if (!c.isDuplicate && c.amountINR !== null && acceptedFingerprints.has(fp)) {
+                  return {
+                    ...c,
+                    isDuplicate: true,
+                    selected: false,
+                    warnings: [
+                      ...c.warnings,
+                      'Duplicate detected: matching row was accepted into the annexure.',
+                    ],
+                  };
+                }
+                return c;
+              }),
+          }
         : null
     );
     setImportedNotice(
@@ -355,7 +419,7 @@ export const AnnexuresStep: React.FC = () => {
               {importResult.globalWarnings.length > 0 && (
                 <div className="p-2.5 rounded-lg bg-white border border-amber-200 text-[11px] text-[#9A5B00] space-y-0.5">
                   <div className="font-semibold">Parsing Warnings:</div>
-                  {importResult.globalWarnings.slice(0, 6).map((w, i) => (
+                  {importResult.globalWarnings.map((w, i) => (
                     <div key={i}>• {w}</div>
                   ))}
                 </div>
@@ -365,13 +429,21 @@ export const AnnexuresStep: React.FC = () => {
                 <div className="text-xs font-semibold text-[#1D1D1F]">
                   Parsed Preview ({importResult.candidates.length} candidate row(s) — Unreviewed)
                 </div>
-                {importResult.candidates.some((c) => c.validationErrors.length === 0 && !c.isDuplicate) && (
+                {importResult.candidates.some(
+                  (c) => c.validationErrors.length === 0 && !c.isDuplicate && !c.isAmbiguous
+                ) && (
                   <Button type="button" size="sm" variant="accent" onClick={handleAcceptAllValid}>
                     <Check className="w-3.5 h-3.5" />
                     Accept All Valid Non-Duplicate Rows
                   </Button>
                 )}
               </div>
+
+              {importResult.candidates.length === 0 && (
+                <div className="p-3 rounded-lg bg-white border border-[#E5E5EA] text-xs text-[#6E6E73]">
+                  0 financial candidate rows extracted from this document.
+                </div>
+              )}
 
               {importResult.candidates.map((cand) => (
                 <div
@@ -383,6 +455,7 @@ export const AnnexuresStep: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="outline">{ANNEXURE_LABELS[cand.targetAnnexure]}</Badge>
                       <Badge variant="amber">User-Provided • Unverified</Badge>
+                      {cand.isAmbiguous && <Badge variant="amber">Needs Manual Review</Badge>}
                       {cand.isDuplicate && <Badge variant="destructive">Duplicate Detected</Badge>}
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -510,6 +583,17 @@ export const AnnexuresStep: React.FC = () => {
 
                   {cand.secondaryDetail && (
                     <div className="text-[11px] text-[#6E6E73]">{cand.secondaryDetail}</div>
+                  )}
+
+                  {cand.rawBlock && (
+                    <details className="text-[11px] text-[#6E6E73]">
+                      <summary className="cursor-pointer select-none font-medium text-[#1D1D1F] hover:text-[#0071E3]">
+                        View Original Source Text
+                      </summary>
+                      <pre className="mt-1 whitespace-pre-wrap rounded bg-[#F5F5F7] border border-[#E5E5EA] p-2 font-mono text-[10px] text-[#1D1D1F]">
+                        {cand.rawBlock}
+                      </pre>
+                    </details>
                   )}
 
                   {cand.warnings.length > 0 && (
@@ -679,6 +763,14 @@ export const AnnexuresStep: React.FC = () => {
                         <option value="Mother">Mother</option>
                         <option value="Spouse">Spouse</option>
                         <option value="Other">Other</option>
+                        {row.relationshipWithApplicant &&
+                          !['Self', 'Father', 'Mother', 'Spouse', 'Other'].includes(
+                            row.relationshipWithApplicant
+                          ) && (
+                            <option value={row.relationshipWithApplicant}>
+                              {row.relationshipWithApplicant}
+                            </option>
+                          )}
                       </Select>
                     </TableCell>
                     <TableCell>

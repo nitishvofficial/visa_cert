@@ -1,0 +1,77 @@
+VISACERT STUDIO - TOURIST VISA FINANCIAL DETAILS
+LOCAL TEXT IMPORT TEST - FICTIONAL DATA ONLY
+
+WARNING:
+Synthetic QA data only. Not a bank statement, valuation report, proof of funds,
+or genuine financial evidence. Do not submit for visa, banking, tax, or legal use.
+
+CERTIFICATE DETAILS
+Certificate Type: Tourist Visa / Visitor Visa
+Applicant Name: Aarav Kumar
+Additional Applicant Name: Ananya Kumar
+Inviter Name: Bala Krishna Nandireddy
+Relationship to Applicant: Father
+Reporting Currency: USD
+Manual Exchange Rate: 1 USD = INR 84.50
+Exchange Rate Source: Manual Entry
+Exchange Rate Effective Date: 2026-12-02
+
+ANNEXURE I - IMMOVABLE PROPERTY
+Entry 1:
+Property Type: Residential House
+Measurement: 2000 Sq. Ft.
+Address: MVP Colony, Visakhapatnam, Andhra Pradesh 530017
+Held In Name Of: Suresh Kumar
+Relationship: Father
+Ownership Share: 100%
+Amount INR: 6000000
+
+ANNEXURE II - LIQUID BANK BALANCES
+Entry 1:
+Account Type: Savings Account
+Bank Name: State Bank of India
+Account / FDR Reference: TEST-SAV-001
+Held In Name Of: Suresh Kumar
+Relationship: Father
+Ownership Share: 100%
+Amount INR: 1500000
+
+ANNEXURE III - ANNUAL FAMILY INCOME
+Entry 1:
+Income Category: Salary
+Earned By: Suresh Kumar
+Description: Fictional annual salary for local import testing
+Annual Amount INR: 1200000
+
+ANNEXURE IV - EDUCATION LOAN
+Education Loan Facility: No
+No education loan entry supplied.
+
+ANNEXURE V - FAMILY SAVINGS AND INVESTMENTS
+Entry 1:
+Asset Category: Gold
+Particulars: Fictional family gold jewellery, 500 grams
+Held In Name Of: Suresh Kumar
+Relationship: Father
+Ownership Share: 100%
+Amount INR: 3500000
+
+EXPECTED CALCULATION CHECKS
+Annexure I Total INR: 6000000
+Annexure II Total INR: 1500000
+Annexure V Total INR: 3500000
+Expected Net Worth INR: 11000000
+Annexure III Annual Income INR (excluded from Net Worth): 1200000
+Annexure IV Education Loan: Not enabled
+
+IMPORTER EXPECTATIONS
+- Parse the annexure sections and show a review preview before inserting rows.
+- Allow each row to be edited, accepted, or rejected.
+- Mark imported data as user-provided and unverified.
+- Do not treat this text as verified evidence.
+- Do not add Annexure III income to net worth.
+- Do not create an Annexure IV loan entry.
+- Do not infer missing details.
+- Warn about fields unsupported by the import schema.
+
+END OF FICTIONAL TEST FILE

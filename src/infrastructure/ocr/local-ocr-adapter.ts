@@ -37,6 +37,7 @@ export interface StructuredImportedCandidate {
   fields: Record<string, string>;
   warnings: string[];
   validationErrors: string[];
+  isAmbiguous: boolean;
   isDuplicate: boolean;
   selected: boolean;
   importOrigin: 'txt_import_unverified';
@@ -127,10 +128,107 @@ function normalizeSectionToken(raw: string): ImportTargetAnnexure | null {
   const s = raw.trim().toLowerCase();
   if (/annexure\s*(?:1|i)\b|immovable\s*propert/.test(s)) return 'immovableProperties';
   if (/annexure\s*(?:2|ii)\b|bank\s*balance|deposit/.test(s)) return 'bankBalances';
-  if (/annexure\s*(?:3|iii)\b|annual\s*income/.test(s)) return 'annualIncomes';
+  if (/annexure\s*(?:3|iii)\b|annual\s*(?:family\s*)?income/.test(s)) return 'annualIncomes';
   if (/annexure\s*(?:4|iv)\b|education\s*loan/.test(s)) return 'educationLoans';
   if (/annexure\s*(?:5|v)\b|family\s*saving|investment|gold|lic|pf/.test(s)) return 'familySavings';
   return null;
+}
+
+const IGNORED_SECTION_PATTERNS = [
+  /^(?:warning|important|caution|disclaimer|notices?)$/i,
+  /^certificate\s+details$/i,
+  /^(?:client|applicant|sponsor)(?:\s*\/\s*(?:client|applicant|sponsor))?(?:\s+details)?$/i,
+  /^expected\s+(?:calculation|qa)\s+checks$/i,
+  /^(?:calculation|qa|summary|verification)\s+checks$/i,
+  /^(?:importer\s+expectations|import\s+(?:expectations|test\s+notes|instructions|notes))$/i,
+  /^(?:instructions|notes)$/i,
+  /^end\s+of\b/i,
+];
+
+function isIgnoredSectionHeader(rawLine: string): boolean {
+  const cleaned = rawLine
+    .trim()
+    .replace(/^[#/[\]]+|[\]]+$/g, '')
+    .replace(/[:\-–—]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return false;
+  return IGNORED_SECTION_PATTERNS.some((pattern) => pattern.test(cleaned));
+}
+
+function parseAnnexureSectionHeader(rawLine: string): ImportTargetAnnexure | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+
+  const isCommentedOrBracketed =
+    trimmed.startsWith('#') || trimmed.startsWith('//') || /^\[[^\]]+\]$/.test(trimmed);
+  const stripped = trimmed.replace(/^[#/[\]]+|[\]]+$/g, '').trim();
+
+  // Reject summary/check lines such as "Annexure I Total INR: 6000000" or "Annexure IV Education Loan: Not enabled"
+  if (/\b(?:total|expected|excluded|not\s+enabled|summary)\b/i.test(stripped)) {
+    return null;
+  }
+
+  if (isCommentedOrBracketed) {
+    return normalizeSectionToken(stripped);
+  }
+
+  const headerMatch = stripped.match(
+    /^annexure\s*(1|2|3|4|5|i{1,3}|iv|v)\b(?:\s*[-–—:]\s*(.*))?$/i
+  );
+  if (!headerMatch) {
+    return null;
+  }
+
+  const trailing = (headerMatch[2] || '').trim();
+  if (/^(?:INR|Rs\.?|₹)?\s*-?[\d,.]+/i.test(trailing)) {
+    return null;
+  }
+
+  return normalizeSectionToken(stripped);
+}
+
+function isEntryMarkerLine(rawLine: string): { isMarker: boolean; trailing: string } {
+  const m = rawLine.trim().match(/^(?:entry|item|record|row)\s*#?\s*\d+\s*[:.-]?\s*(.*)$/i);
+  if (!m) return { isMarker: false, trailing: '' };
+  return { isMarker: true, trailing: (m[1] || '').trim() };
+}
+
+function isNegativeLoanFlag(raw: string | undefined): boolean {
+  if (!raw) return false;
+  return /^(?:no|false|none|nil|n\/a|na|not\s+enabled|not\s+availed|not\s+applicable|no\s+loan|0)\.?$/i.test(
+    raw.trim()
+  );
+}
+
+function isPositiveLoanFlag(raw: string | undefined): boolean {
+  if (!raw) return false;
+  return /^(?:yes|true|availed|enabled|1)\.?$/i.test(raw.trim());
+}
+
+function isNoLoanDescriptionLine(rawLine: string): boolean {
+  return /^(?:no\s+(?:education\s+)?loan(?:\s+entry|\s+records?)?(?:\s+supplied|\s+availed|\s+taken)?|none|nil|n\/a|not\s+applicable|not\s+enabled)\.?$/i.test(
+    rawLine.trim()
+  );
+}
+
+function normalizeRelationshipLabel(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  switch (trimmed.toLowerCase()) {
+    case 'self':
+      return 'Self';
+    case 'father':
+      return 'Father';
+    case 'mother':
+      return 'Mother';
+    case 'spouse':
+      return 'Spouse';
+    case 'other':
+      return 'Other';
+    default:
+      return trimmed;
+  }
 }
 
 function parseAmountNumeric(raw: string | undefined): number | null {
@@ -248,22 +346,51 @@ function mapKeyAlias(normKey: string): string {
     case 'annual_amount_inr':
     case 'valuation_inr':
     case 'balance_inr':
+    case 'balance':
+    case 'value_inr':
+    case 'loan_amount':
+    case 'loan_amount_inr':
+    case 'sanctioned_amount':
+    case 'sanctioned_amount_inr':
+    case 'market_value':
+    case 'market_value_inr':
       return 'amountINR';
     case 'account_type':
       return 'accountType';
     case 'bank_name':
     case 'bank':
       return 'bankName';
+    case 'account_fdr_reference':
+    case 'account_fdr_ref':
+    case 'account_or_fdr_reference':
+    case 'account_fdr_number':
+    case 'account_fdr_no':
+    case 'fdr_reference':
+    case 'fdr_ref':
+    case 'fdr_number':
+    case 'fdr_no':
     case 'account_reference':
     case 'account_ref':
     case 'account_number':
     case 'account_no':
+    case 'loan_account_number':
+    case 'loan_account_reference':
+    case 'loan_account_ref':
+    case 'loan_reference':
+    case 'loan_ref':
       return 'accountNumber';
     case 'branch':
       return 'branch';
     case 'loan_held_in_name_of':
     case 'borrower':
       return 'loanHeldInNameOf';
+    case 'education_loan_facility':
+    case 'loan_facility':
+    case 'education_loan_availed':
+    case 'loan_availed':
+    case 'education_loan_enabled':
+    case 'education_loan':
+      return 'educationLoanFacility';
     case 'income_category':
       return 'incomeCategory';
     case 'earned_by':
@@ -352,6 +479,79 @@ export function validateStructuredCandidateWithZod(
   return errors;
 }
 
+const NON_ANNEXURE_METADATA_KEYS = new Set([
+  'certificate_type',
+  'applicant_name',
+  'additional_applicant_name',
+  'inviter_name',
+  'sponsor_name',
+  'relationship_to_applicant',
+  'reporting_currency',
+  'manual_exchange_rate',
+  'exchange_rate',
+  'exchange_rate_source',
+  'exchange_rate_effective_date',
+]);
+
+const SCHEMA_SUPPORTED_KEYS: Record<ImportTargetAnnexure, Set<string>> = {
+  immovableProperties: new Set([
+    'section',
+    'propertyType',
+    'measurement',
+    'address',
+    'heldInNameOf',
+    'relationshipWithApplicant',
+    'ownershipShare',
+    'amountINR',
+  ]),
+  bankBalances: new Set([
+    'section',
+    'accountType',
+    'bankName',
+    'accountNumber',
+    'ownershipShare',
+    'amountINR',
+  ]),
+  annualIncomes: new Set([
+    'section',
+    'incomeCategory',
+    'assetCategory',
+    'earnedBy',
+    'description',
+    'amountINR',
+  ]),
+  educationLoans: new Set([
+    'section',
+    'educationLoanFacility',
+    'bankName',
+    'accountNumber',
+    'branch',
+    'loanHeldInNameOf',
+    'heldInNameOf',
+    'amountINR',
+  ]),
+  familySavings: new Set([
+    'section',
+    'assetCategory',
+    'particulars',
+    'heldInNameOf',
+    'ownershipShare',
+    'amountINR',
+  ]),
+};
+
+function hasMeaningfulIdentifyingField(
+  target: ImportTargetAnnexure | null,
+  f: Record<string, string>
+): boolean {
+  if (f.propertyType || f.measurement || f.address) return true;
+  if (f.bankName || f.accountType || f.accountNumber || f.branch || f.loanHeldInNameOf) return true;
+  if (f.incomeCategory || f.earnedBy || f.description) return true;
+  if (f.assetCategory || f.particulars) return true;
+  if (target && (f.heldInNameOf || f.relationshipWithApplicant)) return true;
+  return false;
+}
+
 export function candidateFingerprint(
   target: ImportTargetAnnexure,
   label: string,
@@ -362,7 +562,7 @@ export function candidateFingerprint(
     target,
     label.trim().toLowerCase().replace(/\s+/g, ' '),
     amountINR !== null ? amountINR.toFixed(2) : 'na',
-    (accountNumber || '').trim().toLowerCase(),
+    (accountNumber || '').trim().toLowerCase().replace(/\s+/g, ''),
   ].join('|');
 }
 
@@ -397,7 +597,7 @@ export function buildRowPayloadFromCandidate(
       measurement: (cand.fields.measurement || '').trim(),
       address: (cand.fields.address || '').trim(),
       heldInNameOf: (cand.fields.heldInNameOf || '').trim(),
-      relationshipWithApplicant: (cand.fields.relationshipWithApplicant || '').trim(),
+      relationshipWithApplicant: normalizeRelationshipLabel(cand.fields.relationshipWithApplicant),
       ownershipPercentage: cand.ownershipPercentage,
       amountINR: amt,
       importOrigin: 'txt_import_unverified',
@@ -432,9 +632,13 @@ export function buildRowPayloadFromCandidate(
       importOrigin: 'txt_import_unverified',
     };
   }
+  const famCategory = normalizeFamilyCategory(cand.fields.assetCategory).value;
+  const heldName = (cand.fields.heldInNameOf || '').trim();
   return {
-    category: normalizeFamilyCategory(cand.fields.assetCategory).value,
+    category: famCategory,
     particulars: (cand.fields.particulars || cand.primaryLabel).trim(),
+    ...(famCategory === 'gold' && heldName ? { goldHeldInName: heldName } : {}),
+    ...(famCategory === 'lic_policy' && heldName ? { licHeldInName: heldName } : {}),
     ownershipPercentage: cand.ownershipPercentage,
     amountINR: amt,
     importOrigin: 'txt_import_unverified',
@@ -484,10 +688,18 @@ export function parseStructuredFinancialTextImport(
 
   const lines = rawText.replace(/\r\n?/g, '\n').split('\n');
   const globalWarnings: string[] = [];
-  const rawBlocks: Array<{ sectionHint: ImportTargetAnnexure | null; pairs: Record<string, string>; rawLines: string[] }> = [];
+  const rawBlocks: Array<{
+    sectionHint: ImportTargetAnnexure | null;
+    pairs: Record<string, string>;
+    rawKeyLabels: Record<string, string>;
+    rawLines: string[];
+  }> = [];
 
+  let sectionMode: 'preamble' | 'annexure' | 'ignored' = 'preamble';
   let activeSection: ImportTargetAnnexure | null = null;
+  let sawExplicitAnnexureSection = false;
   let currentFields: Record<string, string> = {};
+  let currentRawKeyLabels: Record<string, string> = {};
   let currentRawLines: string[] = [];
 
   const flushBlock = () => {
@@ -495,9 +707,11 @@ export function parseStructuredFinancialTextImport(
       rawBlocks.push({
         sectionHint: activeSection,
         pairs: currentFields,
+        rawKeyLabels: currentRawKeyLabels,
         rawLines: currentRawLines,
       });
       currentFields = {};
+      currentRawKeyLabels = {};
       currentRawLines = [];
     }
   };
@@ -512,66 +726,94 @@ export function parseStructuredFinancialTextImport(
       flushBlock();
       continue;
     }
-    if (trimmed.startsWith('#') || trimmed.startsWith('//')) {
-      const stripped = trimmed.replace(/^[#/[\]]+|[\]]+$/g, '').trim();
-      const hdrSection = normalizeSectionToken(stripped);
-      if (hdrSection) {
-        flushBlock();
-        activeSection = hdrSection;
-      }
+
+    // 1. Check explicit Annexure I-V section headers first (transitions out of preamble/ignored cleanly)
+    const explicitAnnexure = parseAnnexureSectionHeader(trimmed);
+    if (explicitAnnexure) {
+      flushBlock();
+      activeSection = explicitAnnexure;
+      sectionMode = 'annexure';
+      sawExplicitAnnexureSection = true;
       continue;
     }
 
-    // Standalone bracket/heading line such as "[Annexure II]" or "Annexure I: Immovable Property"
-    if (/^\[[^\]]+\]$/.test(trimmed)) {
-      const hdrSection = normalizeSectionToken(trimmed.slice(1, -1));
-      if (hdrSection) {
-        flushBlock();
-        activeSection = hdrSection;
-        continue;
-      }
+    // 2. Check ignored non-annexure section headers (WARNING, CERTIFICATE DETAILS, EXPECTED CALCULATION CHECKS, etc.)
+    if (isIgnoredSectionHeader(trimmed)) {
+      flushBlock();
+      activeSection = null;
+      sectionMode = 'ignored';
+      continue;
     }
 
-    const kvMatch = trimmed.match(/^([A-Za-z][A-Za-z0-9\s()/._-]{1,48}?)\s*[:=]\s*(.+)$/);
+    // Ignore everything inside warning/metadata/calculation-check/instruction sections until next Annexure header
+    if (sectionMode === 'ignored') {
+      continue;
+    }
+
+    if (trimmed.startsWith('#') || trimmed.startsWith('//')) {
+      continue;
+    }
+
+    // 3. Entry N: delimiter inside an Annexure section splits blocks cleanly and ignores empty markers
+    const entryCheck = isEntryMarkerLine(trimmed);
+    if (entryCheck.isMarker) {
+      flushBlock();
+      if (!entryCheck.trailing) {
+        continue;
+      }
+      // If trailing text exists after "Entry 1: ...", continue parsing the trailing portion below if key=val
+    }
+
+    // 4. Explicit "No education loan..." prose inside Annexure IV
+    if (activeSection === 'educationLoans' && isNoLoanDescriptionLine(trimmed)) {
+      currentRawLines.push(trimmed);
+      continue;
+    }
+
+    // 5. Structured Key: Value or Key=Value lines
+    const effectiveLine = entryCheck.isMarker && entryCheck.trailing ? entryCheck.trailing : trimmed;
+    const kvMatch = effectiveLine.match(/^([A-Za-z][A-Za-z0-9\s()/._-]{1,48}?)\s*[:=]\s*(.*)$/);
     if (kvMatch) {
-      const rawKey = kvMatch[1];
+      const rawKey = kvMatch[1].trim();
       const rawVal = kvMatch[2].trim();
-      const mappedKey = mapKeyAlias(normalizeFieldKey(rawKey));
+      const normKey = normalizeFieldKey(rawKey);
+      const mappedKey = mapKeyAlias(normKey);
 
       if (mappedKey === 'section') {
         const nextSection = normalizeSectionToken(rawVal);
         if (nextSection) {
           flushBlock();
           activeSection = nextSection;
+          sectionMode = 'annexure';
+          sawExplicitAnnexureSection = true;
           currentFields.section = rawVal;
+          currentRawKeyLabels.section = rawKey;
           currentRawLines.push(trimmed);
           continue;
         }
       }
 
-      // If line is e.g. "Annexure I: Immovable Property" (heading, not a propertyType key)
-      if (/^annexure\s*(?:1|2|3|4|5|i|ii|iii|iv|v)\b/i.test(rawKey)) {
-        const hdrSection = normalizeSectionToken(`${rawKey} ${rawVal}`);
-        if (hdrSection) {
-          flushBlock();
-          activeSection = hdrSection;
-          continue;
-        }
+      if (!rawVal) {
+        // Blank value in a label line (never emit spurious error or fabricate value)
+        continue;
       }
 
       if (mappedKey in currentFields) {
         // Repeated key signals start of a new adjacent record block
         flushBlock();
       }
-      currentFields[mappedKey] = rawVal;
+      currentFields[mappedKey] = mappedKey === 'relationshipWithApplicant' ? normalizeRelationshipLabel(rawVal) : rawVal;
+      currentRawKeyLabels[mappedKey] = rawKey;
       currentRawLines.push(trimmed);
       continue;
     }
 
-    const standaloneHeading = normalizeSectionToken(trimmed);
-    if (standaloneHeading) {
-      flushBlock();
-      activeSection = standaloneHeading;
+    // Ignore uppercase document banner lines in preamble (e.g. "VISACERT STUDIO - TOURIST VISA FINANCIAL DETAILS")
+    if (
+      sectionMode === 'preamble' &&
+      /^[A-Z0-9][A-Z0-9\s\-–—/().]+$/.test(trimmed) &&
+      trimmed.length >= 6
+    ) {
       continue;
     }
 
@@ -579,51 +821,103 @@ export function parseStructuredFinancialTextImport(
   }
   flushBlock();
 
-  if (rawBlocks.length === 0) {
-    return {
-      ok: false,
-      fatalError:
-        'No structured financial blocks found. Use "Label: Value" format (e.g., Property Type, Bank Name, Amount INR).',
-      sourceFileName,
-      parsedAt: new Date().toISOString(),
-      candidates: [],
-      globalWarnings,
-      requiresCAConfirmation: true,
-      disclaimer,
-    };
-  }
-
   if (rawBlocks.length > MAX_IMPORT_BLOCKS) {
     globalWarnings.push(`Truncated import to the first ${MAX_IMPORT_BLOCKS} records.`);
   }
 
   const seenFingerprints = collectExistingFingerprints(existingAnnexures);
   const candidates: StructuredImportedCandidate[] = [];
+  let sawExplicitNoLoan = false;
+  let skippedZeroValueCount = 0;
 
-  rawBlocks.slice(0, MAX_IMPORT_BLOCKS).forEach((blk, idx) => {
+  rawBlocks.slice(0, MAX_IMPORT_BLOCKS).forEach((blk) => {
     const f = { ...blk.pairs };
     const warnings: string[] = [];
+
+    // Drop pure non-annexure metadata blocks from headerless preambles
+    const nonSectionKeys = Object.keys(f).filter((k) => k !== 'section');
+    if (
+      !blk.sectionHint &&
+      nonSectionKeys.length > 0 &&
+      nonSectionKeys.every((k) => NON_ANNEXURE_METADATA_KEYS.has(k))
+    ) {
+      return;
+    }
 
     let target: ImportTargetAnnexure | null = f.section
       ? normalizeSectionToken(f.section)
       : blk.sectionHint;
 
+    let sectionAmbiguous = false;
     if (!target) {
       if (f.propertyType || f.measurement) target = 'immovableProperties';
-      else if (f.loanHeldInNameOf || f.branch) target = 'educationLoans';
+      else if (f.educationLoanFacility || f.loanHeldInNameOf || f.branch) target = 'educationLoans';
       else if (f.incomeCategory || f.earnedBy) target = 'annualIncomes';
       else if (f.accountType || f.bankName || f.accountNumber) target = 'bankBalances';
       else if (f.assetCategory || f.particulars) target = 'familySavings';
     }
 
     if (!target) {
+      // Never convert blocks with no financial cues and no numeric amount into empty familySavings entries
+      const parsedFallbackAmt = parseAmountNumeric(f.amountINR);
+      if (parsedFallbackAmt === null && !hasMeaningfulIdentifyingField(null, f)) {
+        return;
+      }
       target = 'familySavings';
+      sectionAmbiguous = true;
       warnings.push('Ambiguous annexure section — review and select the intended Annexure before accepting.');
     }
 
+    // Enforce explicit Education Loan Facility rules (Annexure IV)
+    if (target === 'educationLoans') {
+      if (isNegativeLoanFlag(f.educationLoanFacility)) {
+        sawExplicitNoLoan = true;
+        const parsedLoanAmt = parseAmountNumeric(f.amountINR);
+        if (f.bankName || (parsedLoanAmt !== null && parsedLoanAmt > 0)) {
+          globalWarnings.push(
+            'Annexure IV specifies "Education Loan Facility: No" — loan details in that block were ignored.'
+          );
+        } else {
+          globalWarnings.push(
+            'Annexure IV marked "Education Loan Facility: No" — no education loan candidate created.'
+          );
+        }
+        return;
+      }
+
+      const hasLoanDetails = Boolean(
+        f.bankName || f.accountNumber || f.branch || f.loanHeldInNameOf || f.heldInNameOf || f.amountINR
+      );
+      if (!hasLoanDetails) {
+        if (isPositiveLoanFlag(f.educationLoanFacility)) {
+          globalWarnings.push(
+            'Education Loan Facility is marked Yes, but no loan record with meaningful details was provided.'
+          );
+        }
+        return;
+      }
+    }
+
+    // Drop empty blocks with no meaningful financial fields and no amount
+    if (!f.amountINR && !hasMeaningfulIdentifyingField(target, f)) {
+      return;
+    }
+
     const parsedAmt = parseAmountNumeric(f.amountINR);
+    if (parsedAmt !== null && parsedAmt <= 0) {
+      skippedZeroValueCount += 1;
+      const zeroLabel =
+        f.propertyType || f.bankName || f.earnedBy || f.particulars || f.assetCategory || 'Unnamed entry';
+      globalWarnings.push(
+        `Skipped zero-value entry ("${zeroLabel}") — Amount INR must be greater than zero.`
+      );
+      return;
+    }
+
     if (f.amountINR && parsedAmt === null) {
       warnings.push(`Malformed Amount INR value "${f.amountINR}".`);
+    } else if (!f.amountINR) {
+      warnings.push('Amount INR not specified — enter a verified amount before accepting.');
     }
 
     const ownershipParsed = parseOwnershipNumeric(f.ownershipShare);
@@ -636,17 +930,39 @@ export function parseStructuredFinancialTextImport(
       warnings.push('Ownership Share not specified — confirm actual ownership % (not invented).');
     }
 
+    // Warn transparently about fields parsed in text that are not separate columns in this annexure's table schema
+    const supportedKeys = SCHEMA_SUPPORTED_KEYS[target];
+    const unsupportedLabels = Object.keys(f)
+      .filter((k) => !supportedKeys.has(k) && !NON_ANNEXURE_METADATA_KEYS.has(k))
+      .map((k) => blk.rawKeyLabels[k] || k);
+    if (target === 'familySavings') {
+      const famCat = normalizeFamilyCategory(f.assetCategory).value;
+      if (f.heldInNameOf && famCat !== 'gold' && famCat !== 'lic_policy') {
+        unsupportedLabels.push(blk.rawKeyLabels.heldInNameOf || 'Held In Name Of');
+      }
+    }
+    if (unsupportedLabels.length > 0) {
+      warnings.push(
+        `Field(s) unsupported by ${target} table schema (${unsupportedLabels.join(', ')}) — preserved in preview only.`
+      );
+    }
+
+    let categoryAmbiguous = false;
     if (target === 'immovableProperties') {
+      if (!f.propertyType) warnings.push('Property Type not specified.');
       if (!f.measurement) warnings.push('Measurement not specified.');
       if (!f.address) warnings.push('Address not specified.');
+      if (!f.heldInNameOf) warnings.push('Held In Name Of not specified.');
       if (!f.relationshipWithApplicant) warnings.push('Relationship not specified.');
     } else if (target === 'bankBalances') {
-      if (!f.accountNumber) warnings.push('Account Reference not provided.');
+      if (!f.accountNumber) warnings.push('Account / FDR Reference not provided.');
       if (normalizeBankAccountType(f.accountType).ambiguous) {
+        categoryAmbiguous = true;
         warnings.push('Account Type missing or ambiguous — verify before accepting.');
       }
     } else if (target === 'annualIncomes') {
       if (normalizeIncomeCategory(f.incomeCategory).ambiguous) {
+        categoryAmbiguous = true;
         warnings.push('Income Category missing or ambiguous — verify before accepting.');
       }
     } else if (target === 'educationLoans') {
@@ -654,28 +970,33 @@ export function parseStructuredFinancialTextImport(
       warnings.push('Education loan remains quarantined ([Pending CA Review]) and excluded from Net Worth.');
     } else if (target === 'familySavings') {
       if (normalizeFamilyCategory(f.assetCategory).ambiguous) {
+        categoryAmbiguous = true;
         warnings.push('Asset Category missing or ambiguous — verify before accepting.');
       }
     }
 
+    const candIndex = candidates.length + 1;
     const primaryLabel =
       target === 'immovableProperties'
-        ? f.propertyType || f.address || `Property ${idx + 1}`
+        ? f.propertyType || f.address || `Property ${candIndex}`
         : target === 'bankBalances'
-          ? f.bankName || `Bank Account ${idx + 1}`
+          ? f.bankName || `Bank Account ${candIndex}`
           : target === 'annualIncomes'
-            ? f.earnedBy || f.incomeCategory || `Income ${idx + 1}`
+            ? f.earnedBy || f.incomeCategory || `Income ${candIndex}`
             : target === 'educationLoans'
-              ? f.bankName || `Education Loan ${idx + 1}`
-              : f.particulars || f.assetCategory || `Asset ${idx + 1}`;
+              ? f.bankName || `Education Loan ${candIndex}`
+              : f.particulars || f.assetCategory || `Asset ${candIndex}`;
 
     const secondaryParts = [
       f.measurement,
       f.address,
       f.heldInNameOf ? `Held in: ${f.heldInNameOf}` : '',
+      f.relationshipWithApplicant ? `Relationship: ${f.relationshipWithApplicant}` : '',
       f.accountNumber ? `Ref: ${f.accountNumber}` : '',
       f.branch ? `Branch: ${f.branch}` : '',
+      f.loanHeldInNameOf ? `Borrower: ${f.loanHeldInNameOf}` : '',
       f.incomeCategory ? `Category: ${f.incomeCategory}` : '',
+      f.description,
       f.assetCategory ? `Category: ${f.assetCategory}` : '',
     ].filter(Boolean);
 
@@ -687,8 +1008,14 @@ export function parseStructuredFinancialTextImport(
       seenFingerprints.add(fp);
     }
 
+    const isAmbiguous =
+      sectionAmbiguous ||
+      categoryAmbiguous ||
+      parsedAmt === null ||
+      Boolean(ownershipParsed.invalid);
+
     const candidate: StructuredImportedCandidate = {
-      id: `txt-cand-${idx + 1}`,
+      id: `txt-cand-${candIndex}`,
       targetAnnexure: target,
       primaryLabel,
       secondaryDetail: secondaryParts.join(' • ') || `From ${sourceFileName}`,
@@ -697,19 +1024,35 @@ export function parseStructuredFinancialTextImport(
       fields: f,
       warnings,
       validationErrors: [],
+      isAmbiguous,
       isDuplicate,
       selected: false,
       importOrigin: 'txt_import_unverified',
-      rawBlock: blk.rawLines.join('\n').slice(0, 400),
+      rawBlock: blk.rawLines.join('\n'),
     };
 
     if (ownershipParsed.invalid) {
       candidate.validationErrors.push(ownershipParsed.invalid);
     }
     candidate.validationErrors.push(...validateStructuredCandidateWithZod(candidate));
-    candidate.selected = candidate.validationErrors.length === 0 && !candidate.isDuplicate;
+    candidate.selected =
+      candidate.validationErrors.length === 0 && !candidate.isDuplicate && !candidate.isAmbiguous;
     candidates.push(candidate);
   });
+
+  if (candidates.length === 0 && !sawExplicitNoLoan && skippedZeroValueCount === 0 && !sawExplicitAnnexureSection) {
+    return {
+      ok: false,
+      fatalError:
+        'No structured financial blocks found. Use "Label: Value" format inside Annexure sections (e.g., Property Type, Bank Name, Amount INR).',
+      sourceFileName,
+      parsedAt: new Date().toISOString(),
+      candidates: [],
+      globalWarnings,
+      requiresCAConfirmation: true,
+      disclaimer,
+    };
+  }
 
   return {
     ok: true,
