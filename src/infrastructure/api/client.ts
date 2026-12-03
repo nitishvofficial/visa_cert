@@ -77,6 +77,7 @@ export const authApi = {
     acceptedTerms: boolean;
   }) =>
     apiRequest<{
+      authenticated?: boolean;
       user: AuthUser;
       emailVerificationRequired: boolean;
       mailDelivery: MailDeliveryInfo;

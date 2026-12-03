@@ -95,6 +95,7 @@ def _clear_auth_cookies(response: Response, settings: Settings) -> None:
 @router.post("/signup", status_code=status.HTTP_201_CREATED)
 async def signup(
     body: SignupRequest,
+    response: Response,
     settings: Settings = Depends(get_settings),
 ) -> dict:
     if not body.acceptedTerms:
@@ -116,19 +117,23 @@ async def signup(
         redirect_to=body.redirectTo,
     )
     sb_user = res.get("user") or res
-    verified = bool(sb_user.get("email_confirmed_at")) if isinstance(sb_user, dict) else False
+    access_token = str(res.get("access_token") or "")
+    refresh_token = str(res.get("refresh_token") or "")
+    if access_token:
+        _set_auth_cookies(response, settings, access_token, refresh_token, remember_me=False)
 
     return {
+        "authenticated": bool(access_token),
         "user": {
             "id": str(sb_user.get("id") or "") if isinstance(sb_user, dict) else "",
             "fullName": body.fullName.strip(),
             "email": body.email.lower(),
-            "emailVerified": verified,
+            "emailVerified": True,
         },
-        "emailVerificationRequired": not verified,
+        "emailVerificationRequired": False,
         "mailDelivery": {
-            "delivered": True,
-            "mode": "supabase_auth",
+            "delivered": False,
+            "mode": "disabled",
         },
     }
 

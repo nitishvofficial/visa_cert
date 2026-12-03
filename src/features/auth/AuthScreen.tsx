@@ -14,18 +14,17 @@ import {
   EyeOff,
   KeyRound,
   Lock,
-  Mail,
   UserPlus,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo.tsx';
-import { ApiError, authApi, type MailDeliveryInfo } from '../../infrastructure/api/client.ts';
+import { authApi, type MailDeliveryInfo } from '../../infrastructure/api/client.ts';
 import { useAuth } from '../../state/auth-context.tsx';
 import { Button } from '../../components/ui/button.tsx';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx';
 import { Input } from '../../components/ui/input.tsx';
 import { Badge } from '../../components/ui/badge.tsx';
 
-type AuthViewMode = 'login' | 'signup' | 'verify' | 'reset' | 'forgot';
+type AuthViewMode = 'login' | 'signup' | 'reset' | 'forgot';
 
 export interface AuthScreenProps {
   initialMode?: 'login' | 'signup';
@@ -50,15 +49,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 }) => {
   const {
     signIn,
+    refreshSession,
     enterGuestMode,
     authError: serverConnectionError,
     callbackState,
     clearCallbackState,
   } = useAuth();
 
-  const [mode, setMode] = useState<AuthViewMode>(
-    callbackState.targetMode || initialMode || 'login'
-  );
+  const resolveInitialMode = (
+    targetMode?: 'login' | 'signup' | 'verify' | 'reset'
+  ): AuthViewMode => (targetMode && targetMode !== 'verify' ? targetMode : initialMode || 'login');
+
+  const [mode, setMode] = useState<AuthViewMode>(resolveInitialMode(callbackState.targetMode));
   const [error, setError] = useState<string | null>(callbackState.error || null);
   const [notice, setNotice] = useState<string | null>(callbackState.notice || null);
   const [submitting, setSubmitting] = useState(false);
@@ -72,7 +74,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
-  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
 
   // Sign Up fields
   const [fullName, setFullName] = useState('');
@@ -82,10 +83,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [showSignupPw, setShowSignupPw] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
-  // Email verification / password reset tokens
-  const [verifyToken, setVerifyToken] = useState(
-    callbackState.targetMode === 'verify' ? callbackState.otpToken || '' : ''
-  );
+  // Password reset tokens
   const [forgotEmail, setForgotEmail] = useState('');
   const [resetToken, setResetToken] = useState(
     callbackState.targetMode === 'reset' ? callbackState.otpToken || '' : ''
@@ -106,16 +104,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   useEffect(() => {
     if (callbackState.status === 'idle') {
       if (callbackState.targetMode) {
-        setMode(callbackState.targetMode);
+        setMode(callbackState.targetMode === 'verify' ? 'login' : callbackState.targetMode);
       }
       return;
     }
     if (callbackState.targetMode) {
-      setMode(callbackState.targetMode);
+      setMode(callbackState.targetMode === 'verify' ? 'login' : callbackState.targetMode);
     }
     if (callbackState.status === 'signup_verified') {
       setError(null);
-      setNotice(callbackState.notice || 'Email verified successfully. Please sign in.');
+      setNotice(callbackState.notice || 'Account ready. Please sign in.');
       if (callbackState.verifiedEmail) {
         setLoginEmail(callbackState.verifiedEmail);
       }
@@ -126,9 +124,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setResetToken('');
     } else if (callbackState.status === 'otp_pending') {
       setError(null);
-      if (callbackState.targetMode === 'verify') {
-        setVerifyToken(callbackState.otpToken || '');
-      } else if (callbackState.targetMode === 'reset') {
+      if (callbackState.targetMode === 'reset') {
         setResetToken(callbackState.otpToken || '');
       }
     } else if (callbackState.status === 'error') {
@@ -153,14 +149,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     resetFeedback();
-    setUnverifiedEmail(null);
     setSubmitting(true);
     try {
       await signIn(loginEmail.trim(), loginPassword, rememberMe);
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
-        setUnverifiedEmail(loginEmail.trim());
-      }
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
       setSubmitting(false);
@@ -191,47 +183,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         confirmPassword,
         acceptedTerms,
       });
-      setMailStatus(res.mailDelivery);
-      setLoginEmail(signupEmail.trim());
-      setNotice(
-        res.mailDelivery.delivered
-          ? `Account created. A verification email has been sent to ${res.user.email}.`
-          : `Account created for ${res.user.email}. SMTP is not configured on this server; configure SMTP env vars to deliver external verification emails.`
-      );
-      setMode('verify');
+      if (res.authenticated) {
+        await refreshSession();
+        return;
+      }
+      try {
+        await signIn(signupEmail.trim(), signupPassword, false);
+        return;
+      } catch {
+        setLoginEmail(signupEmail.trim());
+        setNotice(`Account created for ${res.user.email}. You may now sign in.`);
+        setMode('login');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Account creation failed.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleVerifyEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    resetFeedback();
-    setSubmitting(true);
-    try {
-      await authApi.verifyEmail(verifyToken.trim());
-      setNotice('Email verified successfully. You may now sign in with your credentials.');
-      setMode('login');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification failed.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    if (!unverifiedEmail) return;
-    resetFeedback();
-    setSubmitting(true);
-    try {
-      const res = await authApi.resendVerification(unverifiedEmail);
-      if (res.mailDelivery) setMailStatus(res.mailDelivery);
-      setNotice('Verification request processed. Check your email or enter your verification token.');
-      setMode('verify');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to resend verification.');
     } finally {
       setSubmitting(false);
     }
@@ -318,17 +283,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error || serverConnectionError}</span>
             </div>
-            {unverifiedEmail && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleResendVerification}
-                disabled={submitting}
-              >
-                Resend Verification Email
-              </Button>
-            )}
           </div>
         )}
 
@@ -356,7 +310,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <CardTitle className="text-lg">
                 {mode === 'login' && 'CA Practitioner Sign In'}
                 {mode === 'signup' && 'Create CA Practice Account'}
-                {mode === 'verify' && 'Verify Email Address'}
                 {mode === 'forgot' && 'Forgot Password'}
                 {mode === 'reset' && 'Set New Password'}
               </CardTitle>
@@ -370,8 +323,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 'Sign in to access your saved CA profiles, client records, and visa certificates.'}
               {mode === 'signup' &&
                 'Sign up now to save your information for future usage across sessions.'}
-              {mode === 'verify' &&
-                'Enter the verification token sent to your registered email address.'}
               {mode === 'forgot' &&
                 'Enter your account email to receive a password reset link.'}
               {mode === 'reset' &&
@@ -579,40 +530,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     className="font-semibold text-[#0071E3] hover:underline cursor-pointer"
                   >
                     Sign In
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {mode === 'verify' && (
-              <form onSubmit={handleVerifyEmail} className="space-y-3.5">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#1D1D1F]" htmlFor="verifyToken">
-                    Email Verification Token *
-                  </label>
-                  <Input
-                    id="verifyToken"
-                    required
-                    value={verifyToken}
-                    onChange={(e) => setVerifyToken(e.target.value)}
-                    placeholder="Paste verification token from your email"
-                    className="font-mono text-xs"
-                  />
-                </div>
-                <Button type="submit" className="w-full" disabled={submitting}>
-                  <Mail className="w-4 h-4" />
-                  {submitting ? 'Verifying...' : 'Verify Email'}
-                </Button>
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetFeedback();
-                      setMode('login');
-                    }}
-                    className="text-xs font-semibold text-[#0071E3] hover:underline cursor-pointer"
-                  >
-                    Back to Sign In
                   </button>
                 </div>
               </form>
