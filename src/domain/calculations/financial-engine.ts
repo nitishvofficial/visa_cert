@@ -34,6 +34,7 @@ export interface CentralEngineInput {
   isEducationLoanAvailed: boolean;
   currency: CurrencyConfig;
   exchangeRateMeta?: ExchangeRateMetadata;
+  dateOfReport?: string;
   udin?: string;
   annexures: {
     immovableProperties: DetailedAnnexureRowForEngine[];
@@ -398,6 +399,18 @@ export function computeCentralFinancialReport(
         severity: 'warning',
         category: 'exchange_rate',
         message: 'Exchange rate effective date is missing or invalid.',
+      });
+    } else if (
+      input.dateOfReport &&
+      !isNaN(Date.parse(input.dateOfReport)) &&
+      input.exchangeRateMeta.effectiveDate > input.dateOfReport
+    ) {
+      warnings.push({
+        id: 'warn-fx-date-after-report',
+        code: 'FX_DATE_AFTER_REPORT_DATE',
+        severity: 'warning',
+        category: 'exchange_rate',
+        message: `FX effective date (${input.exchangeRateMeta.effectiveDate}) is later than the Certificate Report Date (${input.dateOfReport}). Verify both dates — neither is altered automatically.`,
       });
     }
   }

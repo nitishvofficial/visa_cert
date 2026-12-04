@@ -15,7 +15,11 @@ from sqlalchemy.orm import Session
 from app.annexures.router import sync_normalized_annexures_from_snapshot
 from app.audit.router import serialize_audit
 from app.auth.jwt_verifier import AuthenticatedSupabaseUser, get_current_user
-from app.calculations.service import parse_positive_finite_decimal, validate_icai_udin
+from app.calculations.service import (
+    aggregate_certificate_annexures,
+    parse_positive_finite_decimal,
+    validate_icai_udin,
+)
 from app.clients.router import resolve_client_by_key_or_uuid, serialize_client
 from app.db.models import (
     AuditEventRecord,
@@ -93,6 +97,7 @@ class ApproveCertificateRequest(BaseModel):
     notes: str = Field(default="", max_length=2000)
     checklistConfirmed: bool = True
     statutoryWordingConfirmed: bool = True
+    roundingPolicyConfirmed: bool = False
 
 
 def serialize_issue(issue: CertificateCorrectionIssue) -> dict[str, Any]:
@@ -1053,6 +1058,25 @@ def approve_certificate(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot approve certificate with zero confirmed net worth.",
         )
+
+    snapshot = dict(cert.snapshot_json or {})
+    annexures_payload = snapshot.get("annexures") if isinstance(snapshot.get("annexures"), dict) else {}
+    student_details = snapshot.get("studentClientDetails") if isinstance(snapshot.get("studentClientDetails"), dict) else {}
+    calc_summary = aggregate_certificate_annexures(
+        annexures_payload=annexures_payload,
+        exchange_rate_inr=cert.exchange_rate_inr,
+        education_loan_availed=bool(student_details.get("educationLoanAvailed", False)),
+    )
+    if calc_summary["has_rounding_discrepancy"] and not body.roundingPolicyConfirmed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Unresolved subtotal rounding discrepancy (UNRES-ROUND-001): "
+                f"row sum {calc_summary['displayed_rows_sum_fc']} differs from aggregate "
+                f"{calc_summary['converted_aggregate_fc']} by {calc_summary['rounding_discrepancy_delta_fc']}. "
+                "CA must explicitly confirm the rounding policy before approval."
+            ),
+        )
     if not body.checklistConfirmed or not body.statutoryWordingConfirmed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1072,7 +1096,6 @@ def approve_certificate(
             detail=f"Resolve all {open_issues_count} open correction issue(s) before approving.",
         )
 
-    snapshot = dict(cert.snapshot_json or {})
     snapshot["reviewDecision"] = {
         "status": "approved",
         "reviewedBy": body.reviewedBy.strip(),
@@ -1080,6 +1103,7 @@ def approve_certificate(
         "notes": body.notes.strip(),
         "checklistConfirmed": True,
         "statutoryWordingConfirmed": True,
+        "roundingPolicyConfirmed": bool(body.roundingPolicyConfirmed or not calc_summary["has_rounding_discrepancy"]),
     }
     cert.status = "approved"
     cert.snapshot_json = snapshot

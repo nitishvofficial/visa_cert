@@ -271,6 +271,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
           exchangeRateINR: rate,
         },
         exchangeRateMeta,
+        dateOfReport: caDetails.dateOfReport,
         udin: caDetails.udin,
         annexures: {
           immovableProperties: rawAnnexures.immovableProperties.map((r) => ({
@@ -371,6 +372,8 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       touristClientDetails,
       totalAssetsINR: engineReport.summary.totalAssetsINR,
       warnings: engineReport.warnings,
+      roundingDiscrepancy: engineReport.summary.roundingDiscrepancy,
+      review: reviewDecision,
     });
     const openIssuesCount = correctionIssues.filter(
       (i) => i.status === 'open' || i.status === 'in_progress'
@@ -550,8 +553,8 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
 
   const invalidateApprovalIfEdited = useCallback(() => {
     setReviewDecision((prev) =>
-      prev.status === 'approved'
-        ? { ...prev, status: 'pending', checklistConfirmed: false }
+      prev.status === 'approved' || prev.roundingPolicyConfirmed
+        ? { ...prev, status: 'pending', checklistConfirmed: false, roundingPolicyConfirmed: false }
         : prev
     );
     setHasBeenGenerated(false);

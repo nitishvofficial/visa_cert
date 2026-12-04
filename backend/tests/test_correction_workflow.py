@@ -153,6 +153,7 @@ def test_correction_versioning_issues_approval_invalidation_and_isolation():
             "notes": "Verified",
             "checklistConfirmed": True,
             "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
         },
     )
     assert app_res.status_code == 200
@@ -232,6 +233,7 @@ def test_correction_versioning_issues_approval_invalidation_and_isolation():
             "notes": "Re-approved after v2 correction",
             "checklistConfirmed": True,
             "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
         },
     )
     assert reapprove.status_code == 200
@@ -267,3 +269,78 @@ def test_correction_versioning_issues_approval_invalidation_and_isolation():
         ).status_code
         == 404
     )
+
+
+def test_backend_rounding_discrepancy_consistency_and_approval_gate():
+    app, active_user, _user_a, _user_b = _make_test_app()
+    client = TestClient(app)
+
+    # Exact $71,005.92 + $17,751.48 + $41,420.12 = $130,177.52 vs $130,177.51 aggregate
+    eval_res = client.post(
+        "/api/calculations/evaluate",
+        json={
+            "exchangeRateINR": 84.5,
+            "educationLoanAvailed": False,
+            "annexures": {
+                "immovableProperties": [{"id": "p1", "amountINR": 6000000, "ownershipPercentage": 100}],
+                "bankBalances": [{"id": "b1", "amountINR": 1500000, "ownershipPercentage": 100}],
+                "annualIncomes": [{"id": "i1", "amountINR": 1200000}],
+                "educationLoans": [],
+                "familySavings": [{"id": "s1", "amountINR": 3500000, "ownershipPercentage": 100}],
+            },
+        },
+    )
+    assert eval_res.status_code == 200
+    data = eval_res.json()
+    assert data["totalAssetsINR"] == 11000000.0
+    assert data["totalAssetsFC"] == 130177.51
+    assert data["displayedRowsSumFC"] == 130177.52
+    assert data["convertedAggregateFC"] == 130177.51
+    assert data["hasRoundingDiscrepancy"] is True
+    assert data["roundingDiscrepancyDeltaFC"] == 0.01
+    assert data["annualIncomeINR"] == 1200000.0
+
+    # Save certificate with the $0.01 discrepancy
+    put_res = client.put(
+        "/api/certificates/cert-round-1",
+        json={
+            "clientId": "cli-round-1",
+            "title": "Rounding Test Cert",
+            "certificateType": "tourist_visa",
+            "status": "data_complete",
+            "totalAssetsINR": 11000000,
+            "totalAssetsFC": 130177.51,
+            "currencyCode": "USD",
+            "currencySymbol": "$",
+            "snapshot": _sample_snapshot(bank_inr=1500000, rate=84.5),
+        },
+    )
+    assert put_res.status_code == 200
+
+    # Approval blocked when roundingPolicyConfirmed is False
+    blocked = client.post(
+        "/api/certificates/cert-round-1/approve",
+        json={
+            "reviewedBy": "CA Alpha",
+            "notes": "Approve without rounding confirmation",
+            "checklistConfirmed": True,
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": False,
+        },
+    )
+    assert blocked.status_code == 400
+    assert "UNRES-ROUND-001" in blocked.json()["detail"]
+
+    # Approval succeeds when CA explicitly confirms Approach B rounding policy
+    ok = client.post(
+        "/api/certificates/cert-round-1/approve",
+        json={
+            "reviewedBy": "CA Alpha",
+            "notes": "Approach B confirmed",
+            "checklistConfirmed": True,
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+        },
+    )
+    assert ok.status_code == 200
+    assert ok.json()["certificate"]["status"] == "approved"

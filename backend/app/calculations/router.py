@@ -64,6 +64,9 @@ def evaluate_financials(
     return {
         "totalAssetsINR": float(res["total_assets_inr"]),
         "totalAssetsFC": float(res["total_assets_fc"]),
+        "displayedRowsSumFC": float(res["displayed_rows_sum_fc"]),
+        "convertedAggregateFC": float(res["converted_aggregate_fc"]),
+        "hasRoundingDiscrepancy": res["has_rounding_discrepancy"],
         "roundingDiscrepancyDeltaFC": float(res["rounding_discrepancy_delta_fc"]),
         "annualIncomeINR": float(res["annual_income_inr"]),
         "annualIncomeFC": float(res["annual_income_fc"]),

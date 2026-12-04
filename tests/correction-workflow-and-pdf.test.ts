@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   CERTIFICATE_STATUS_LABELS,
   determineCertificateStatus,
+  evaluateApprovalEligibility,
   evaluateFinalExportEligibility,
 } from '../src/domain/rules/certificate-rules.ts';
 import { computeDraftFieldDiff } from '../src/domain/rules/correction-diff.ts';
@@ -226,6 +227,163 @@ describe('Certificate Review, Correction & PDF Regeneration Suite', () => {
     assert.equal(report.summary.roundingDiscrepancy.displayedRowsSumFC, 130177.52);
     assert.equal(report.summary.roundingDiscrepancy.convertedAggregateFC, 130177.51);
     assert.equal(report.summary.roundingDiscrepancy.discrepancyDeltaFC, 0.01);
+  });
+
+  it('blocks CA approval/final export on unresolved $0.01 discrepancy, keeps Annexure III excluded, labels provisional totals, and flags future FX date without mutating dates', () => {
+    const draft = createTouristDemoProfile();
+    draft.isDemoProfile = false;
+    draft.caDetails.udin = '26123456AAAA123456';
+    draft.caDetails.dateOfReport = '2026-12-01';
+    draft.exchangeRateMeta = {
+      currencyCode: 'USD',
+      exchangeRateINR: 84.5,
+      rateDirection: 'INR_PER_FC',
+      effectiveDate: '2026-12-02',
+      source: 'Manual Entry',
+    };
+    draft.currencyDetails.exchangeRateINR = 84.5;
+    draft.annexures = {
+      immovableProperties: [
+        {
+          id: 'p1',
+          propertyType: 'Residential House',
+          measurement: '2000 Sq. Ft.',
+          address: 'Visakhapatnam',
+          heldInNameOf: 'Suresh Kumar',
+          relationshipWithApplicant: 'Father',
+          ownershipPercentage: 100,
+          amountINR: 6000000,
+          amountFC: 71005.92,
+        },
+      ],
+      bankBalances: [
+        {
+          id: 'b1',
+          accountType: 'savings_account',
+          bankName: 'SBI',
+          accountNumber: 'TEST-SAV-001',
+          ownershipPercentage: 100,
+          amountINR: 1500000,
+          amountFC: 17751.48,
+        },
+      ],
+      annualIncomes: [
+        {
+          id: 'i1',
+          category: 'salary_income',
+          earnedBy: 'Suresh Kumar',
+          description: 'Annual salary',
+          amountINR: 1200000,
+          amountFC: 14201.18,
+        },
+      ],
+      educationLoans: [],
+      familySavings: [
+        {
+          id: 's1',
+          category: 'gold',
+          particulars: 'Gold 500g',
+          ownershipPercentage: 100,
+          amountINR: 3500000,
+          amountFC: 41420.12,
+        },
+      ],
+    };
+
+    const report = computeCentralFinancialReport({
+      certificateType: 'tourist_visa',
+      isEducationLoanAvailed: false,
+      currency: { currencyCode: 'USD', currencySymbol: '$', exchangeRateINR: 84.5 },
+      exchangeRateMeta: draft.exchangeRateMeta,
+      dateOfReport: draft.caDetails.dateOfReport,
+      annexures: draft.annexures,
+    });
+
+    // Exact row-level vs aggregate check + Annexure III excluded
+    assert.equal(report.summary.totalAssetsINR, 11000000);
+    assert.equal(report.summary.totalAssetsFC, 130177.51);
+    assert.equal(report.summary.annualIncomeINR, 1200000);
+    assert.equal(report.rowConvertedFC.p1, 71005.92);
+    assert.equal(report.rowConvertedFC.b1, 17751.48);
+    assert.equal(report.rowConvertedFC.s1, 41420.12);
+    assert.equal(report.summary.roundingDiscrepancy.displayedRowsSumFC, 130177.52);
+    assert.equal(report.summary.roundingDiscrepancy.convertedAggregateFC, 130177.51);
+    assert.equal(report.summary.roundingDiscrepancy.discrepancyDeltaFC, 0.01);
+
+    // Date mismatch flagged without mutating either date
+    assert.ok(report.warnings.some((w) => w.code === 'FX_DATE_AFTER_REPORT_DATE'));
+    assert.equal(draft.caDetails.dateOfReport, '2026-12-01');
+    assert.equal(draft.exchangeRateMeta.effectiveDate, '2026-12-02');
+
+    // Unconfirmed rounding policy blocks CA approval and final export
+    const unconfirmedApproval = evaluateApprovalEligibility({
+      certificateType: 'tourist_visa',
+      caDetails: draft.caDetails,
+      currencyDetails: draft.currencyDetails,
+      studentClientDetails: draft.studentClientDetails,
+      touristClientDetails: draft.touristClientDetails,
+      totalAssetsINR: report.summary.totalAssetsINR,
+      warnings: report.warnings,
+      roundingDiscrepancy: report.summary.roundingDiscrepancy,
+      review: {
+        status: 'pending',
+        reviewedBy: '',
+        notes: '',
+        checklistConfirmed: false,
+        roundingPolicyConfirmed: false,
+      },
+    });
+    assert.equal(unconfirmedApproval.canApprove, false);
+    assert.ok(unconfirmedApproval.blockingCalculationIssues.some((m) => /UNRES-ROUND-001/.test(m)));
+
+    const unconfirmedExport = evaluateFinalExportEligibility({
+      certificateType: 'tourist_visa',
+      caDetails: draft.caDetails,
+      currencyDetails: draft.currencyDetails,
+      studentClientDetails: draft.studentClientDetails,
+      touristClientDetails: draft.touristClientDetails,
+      totalAssetsINR: report.summary.totalAssetsINR,
+      warnings: report.warnings,
+      roundingDiscrepancy: report.summary.roundingDiscrepancy,
+      review: {
+        status: 'approved',
+        reviewedBy: 'CA. Tester',
+        notes: 'Checked',
+        checklistConfirmed: true,
+        statutoryWordingConfirmed: true,
+        roundingPolicyConfirmed: false,
+      },
+    });
+    assert.equal(unconfirmedExport.allowed, false);
+
+    // Provisional vs CA-Confirmed label distinction
+    const provisionalContent = buildCertificateContent({
+      ...buildCtxFromDraft(draft),
+      summary: report.summary,
+      rowConvertedFC: report.rowConvertedFC,
+      totalAssetsWords: report.totalAssetsWords,
+      lifecycleStatus: 'generated',
+    });
+    assert.equal(provisionalContent.isProvisionalTotal, true);
+    assert.equal(provisionalContent.netWorthHeadingLabel, 'TOTAL PROVISIONAL ASSETS (NET WORTH — APPROACH B)');
+
+    const confirmedContent = buildCertificateContent({
+      ...buildCtxFromDraft(draft),
+      summary: report.summary,
+      rowConvertedFC: report.rowConvertedFC,
+      totalAssetsWords: report.totalAssetsWords,
+      lifecycleStatus: 'approved',
+      reviewDecision: {
+        status: 'approved',
+        reviewedBy: 'CA. Tester',
+        notes: 'Approach B confirmed',
+        checklistConfirmed: true,
+        statutoryWordingConfirmed: true,
+        roundingPolicyConfirmed: true,
+      },
+    });
+    assert.equal(confirmedContent.isProvisionalTotal, false);
+    assert.equal(confirmedContent.netWorthHeadingLabel, 'TOTAL CONFIRMED ASSETS (NET WORTH)');
   });
 
   it('generates and regenerates Tourist Visa PDF without blank pages and preserves multiple applicants', async () => {

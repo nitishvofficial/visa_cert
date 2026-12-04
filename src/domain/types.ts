@@ -212,6 +212,7 @@ export interface CAReviewDecision {
   notes: string;
   checklistConfirmed: boolean;
   statutoryWordingConfirmed?: boolean;
+  roundingPolicyConfirmed?: boolean;
 }
 
 export interface AuditEvent {

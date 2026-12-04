@@ -132,7 +132,8 @@ def aggregate_certificate_annexures(
         + annexure_results["bankBalances"]["sum_rows_fc"]
         + annexure_results["familySavings"]["sum_rows_fc"]
     )
-    discrepancy_delta_fc = round_half_up_2dp(confirmed_fc - summed_fc)
+    discrepancy_delta_fc = round_half_up_2dp(abs(confirmed_fc - summed_fc))
+    has_rounding_discrepancy = discrepancy_delta_fc > Decimal("0.00")
 
     # R-INC-001: Annual income strictly excluded from Net Worth
     annual_income_inr = annexure_results["annualIncomes"]["total_inr"]
@@ -146,6 +147,9 @@ def aggregate_certificate_annexures(
         "annexures": annexure_results,
         "total_assets_inr": confirmed_inr,
         "total_assets_fc": confirmed_fc,
+        "displayed_rows_sum_fc": round_half_up_2dp(summed_fc),
+        "converted_aggregate_fc": confirmed_fc,
+        "has_rounding_discrepancy": has_rounding_discrepancy,
         "rounding_discrepancy_delta_fc": discrepancy_delta_fc,
         "annual_income_inr": annual_income_inr,
         "annual_income_fc": annual_income_fc,

@@ -179,10 +179,10 @@ function buildBaseCertificatePdfDefinition(
         ]),
         [
           pdfCell('—', 'tableTotal', 'center'),
-          pdfCell('TOTAL CONFIRMED ASSETS (NET WORTH)', 'tableTotal'),
+          pdfCell(built.netWorthHeadingLabel, 'tableTotal'),
           pdfCell(`Rs. ${formatINR(summary.totalAssetsINR)}`, 'tableTotalRight', 'right'),
           pdfCell(`${sym}${formatFC(summary.totalAssetsFC)} ${cc}`, 'tableTotalRight', 'right'),
-          pdfCell('Grand Total', 'tableTotal', 'center'),
+          pdfCell(built.isProvisionalTotal ? 'Provisional' : 'Confirmed', 'tableTotal', 'center'),
         ],
       ],
     },
@@ -201,7 +201,12 @@ function buildBaseCertificatePdfDefinition(
   // Amount in Words Callout
   content.push({
     text: [
-      { text: 'Total Confirmed Net Worth in Words: ', bold: true },
+      {
+        text: built.isProvisionalTotal
+          ? 'Total Provisional Net Worth in Words: '
+          : 'Total Confirmed Net Worth in Words: ',
+        bold: true,
+      },
       { text: totalAssetsWords, italics: true },
     ],
     style: 'calloutText',

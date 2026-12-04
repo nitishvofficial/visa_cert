@@ -38,12 +38,16 @@ export const ReviewApprovalView: React.FC = () => {
   const [statutoryWordingConfirmed, setStatutoryWordingConfirmed] = useState(
     Boolean(state.reviewDecision.statutoryWordingConfirmed)
   );
+  const [roundingPolicyConfirmed, setRoundingPolicyConfirmed] = useState(
+    Boolean(state.reviewDecision.roundingPolicyConfirmed)
+  );
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
 
   const openIssuesCount = state.correctionIssues.filter(
     (i) => i.status === 'open' || i.status === 'in_progress'
   ).length;
 
+  const hasRoundingDiscrepancy = state.summary.roundingDiscrepancy.hasDiscrepancy;
   const eligibility = evaluateApprovalEligibility({
     certificateType: state.certificateType,
     caDetails: state.caDetails,
@@ -52,6 +56,11 @@ export const ReviewApprovalView: React.FC = () => {
     touristClientDetails: state.touristClientDetails,
     totalAssetsINR: state.summary.totalAssetsINR,
     warnings: state.warnings,
+    roundingDiscrepancy: state.summary.roundingDiscrepancy,
+    review: {
+      ...state.reviewDecision,
+      roundingPolicyConfirmed,
+    },
   });
 
   const certEvidence = workspace.evidence.filter(
@@ -99,6 +108,7 @@ export const ReviewApprovalView: React.FC = () => {
       !eligibility.canApprove ||
       !checklistConfirmed ||
       !statutoryWordingConfirmed ||
+      (hasRoundingDiscrepancy && !roundingPolicyConfirmed) ||
       openIssuesCount > 0 ||
       !reviewerName.trim()
     ) {
@@ -111,6 +121,7 @@ export const ReviewApprovalView: React.FC = () => {
       notes,
       checklistConfirmed: true,
       statutoryWordingConfirmed: true,
+      roundingPolicyConfirmed: !hasRoundingDiscrepancy || roundingPolicyConfirmed,
     });
     saveActiveCertificateToWorkspace(reviewerName.trim());
     recordAuditEvent({
@@ -338,6 +349,23 @@ export const ReviewApprovalView: React.FC = () => {
               </span>
             </label>
 
+            {hasRoundingDiscrepancy && (
+              <label className="flex items-start gap-2.5 p-3.5 rounded-[12px] bg-[#FFF6E5] border border-[#F2DCB1] text-xs text-[#9A5B00] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={roundingPolicyConfirmed}
+                  onChange={(e) => setRoundingPolicyConfirmed(e.target.checked)}
+                  className="mt-0.5 accent-[#0071E3]"
+                />
+                <span>
+                  I confirm <strong>Approach B (aggregate INR ÷ rate rounded half-up to 2dp)</strong> as the CA-approved rounding policy despite the {sym}
+                  {state.summary.roundingDiscrepancy.discrepancyDeltaFC.toFixed(2)} {cc} row-sum difference ({sym}
+                  {formatFC(state.summary.roundingDiscrepancy.displayedRowsSumFC)} vs {sym}
+                  {formatFC(state.summary.roundingDiscrepancy.convertedAggregateFC)}).
+                </span>
+              </label>
+            )}
+
             {openIssuesCount > 0 && (
               <div className="p-3 rounded-[12px] bg-[#FFECEF] border border-[#F7C6CC] text-xs text-[#D70015] font-medium">
                 {openIssuesCount} open correction issue(s) must be resolved before CA approval.
@@ -369,6 +397,7 @@ export const ReviewApprovalView: React.FC = () => {
                   !eligibility.canApprove ||
                   !checklistConfirmed ||
                   !statutoryWordingConfirmed ||
+                  (hasRoundingDiscrepancy && !roundingPolicyConfirmed) ||
                   openIssuesCount > 0 ||
                   !reviewerName.trim()
                 }

@@ -63,6 +63,8 @@ export interface BuiltCertificateContent {
   demoWatermark?: string;
   draftWatermark?: string;
   isFinalExport: boolean;
+  isProvisionalTotal: boolean;
+  netWorthHeadingLabel: string;
   capacityLabel: string;
   udinLabel: string;
 }
@@ -119,8 +121,6 @@ export function buildCertificateContent(
     ? firmName.trim()
     : `${firmName.trim()} Chartered Accountants`;
   const country = currencyDetails.proposedCountryOfVisit || '[Country]';
-  const capacityLabel =
-    caDetails.capacity === 'partner' ? 'Partner' : 'Proprietor / Individual';
 
   const udinDisplay = caDetails.udin?.trim()
     ? `${caDetails.udin.trim().toUpperCase()} (Manual Entry — Unverified)`
@@ -131,6 +131,13 @@ export function buildCertificateContent(
     (lifecycleStatus === 'approved' ||
       lifecycleStatus === 'exported' ||
       (lifecycleStatus === 'generated' && Boolean(ctx.isFinalized)));
+  const isRoundingConfirmed =
+    !summary.roundingDiscrepancy.hasDiscrepancy ||
+    Boolean(ctx.reviewDecision?.roundingPolicyConfirmed);
+  const isProvisionalTotal = !isApproved || !isRoundingConfirmed;
+  const netWorthHeadingLabel = isProvisionalTotal
+    ? 'TOTAL PROVISIONAL ASSETS (NET WORTH — APPROACH B)'
+    : 'TOTAL CONFIRMED ASSETS (NET WORTH)';
   const isFinalExport =
     !isDemoProfile &&
     isApproved &&
@@ -194,7 +201,9 @@ export function buildCertificateContent(
       demoWatermark,
       draftWatermark,
       isFinalExport,
-      capacityLabel,
+      isProvisionalTotal,
+      netWorthHeadingLabel,
+      capacityLabel: caDetails.capacity === 'partner' ? 'Partner' : 'Proprietor / Individual',
       udinLabel: udinDisplay,
     };
   }
@@ -262,7 +271,9 @@ export function buildCertificateContent(
     demoWatermark,
     draftWatermark,
     isFinalExport,
-    capacityLabel,
+    isProvisionalTotal,
+    netWorthHeadingLabel,
+    capacityLabel: caDetails.capacity === 'partner' ? 'Partner' : 'Proprietor / Individual',
     udinLabel: udinDisplay,
   };
 }
@@ -311,7 +322,7 @@ export function buildPlainTextCertificate(ctx: CertificateRenderContext): string
     );
   });
   lines.push(
-    `TOTAL CONFIRMED NET WORTH: INR ${formatINR(summary.totalAssetsINR)} | ${sym}${formatFC(summary.totalAssetsFC)} ${cc}`,
+    `${content.netWorthHeadingLabel}: INR ${formatINR(summary.totalAssetsINR)} | ${sym}${formatFC(summary.totalAssetsFC)} ${cc}`,
     `Amount in Words: ${ctx.totalAssetsWords}`,
     '',
     `ANNUAL FAMILY INCOME (P&L Reference — Annexure III, Excluded from Net Worth): INR ${formatINR(summary.annualIncomeINR)} | ${sym}${formatFC(summary.annualIncomeFC)} ${cc}`,

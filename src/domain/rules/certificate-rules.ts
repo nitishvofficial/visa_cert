@@ -6,6 +6,7 @@ import type {
   CAReviewDecision,
   CertificateLifecycleStatus,
   FinancialWarning,
+  RoundingDiscrepancyInfo,
 } from '../types.ts';
 import {
   CADetailsSchema,
@@ -92,6 +93,8 @@ export function evaluateApprovalEligibility(params: {
   touristClientDetails: TouristVisaClientDetailsInput;
   totalAssetsINR: number;
   warnings: FinancialWarning[];
+  roundingDiscrepancy?: RoundingDiscrepancyInfo;
+  review?: CAReviewDecision;
 }): ApprovalEligibilityResult {
   const validationIssues: string[] = [];
 
@@ -120,6 +123,12 @@ export function evaluateApprovalEligibility(params: {
   const blockingCalculationIssues = params.warnings
     .filter((w) => w.severity === 'blocking')
     .map((w) => w.message);
+
+  if (params.roundingDiscrepancy?.hasDiscrepancy && params.review?.roundingPolicyConfirmed !== true) {
+    blockingCalculationIssues.push(
+      `Unresolved subtotal rounding discrepancy (UNRES-ROUND-001): row sum differs from aggregate total by ${params.roundingDiscrepancy.currencySymbol}${params.roundingDiscrepancy.discrepancyDeltaFC.toFixed(2)} ${params.roundingDiscrepancy.currencyCode}. Confirm the rounding policy before CA approval.`
+    );
+  }
 
   const isDataComplete = validationIssues.length === 0 && params.totalAssetsINR > 0;
   const canApprove = isDataComplete && blockingCalculationIssues.length === 0;
@@ -151,6 +160,7 @@ export function evaluateFinalExportEligibility(params: {
   totalAssetsINR: number;
   warnings: FinancialWarning[];
   review: CAReviewDecision;
+  roundingDiscrepancy?: RoundingDiscrepancyInfo;
   openCorrectionIssuesCount?: number;
 }): FinalExportEligibilityResult {
   const issues: string[] = [];
@@ -167,6 +177,8 @@ export function evaluateFinalExportEligibility(params: {
     touristClientDetails: params.touristClientDetails,
     totalAssetsINR: params.totalAssetsINR,
     warnings: params.warnings,
+    roundingDiscrepancy: params.roundingDiscrepancy,
+    review: params.review,
   });
   issues.push(...approvalRes.validationIssues, ...approvalRes.blockingCalculationIssues);
 

@@ -172,7 +172,7 @@ export const PrintableCertificateSheet: React.FC<Props> = ({ context }) => {
             <tr className="bg-slate-100 font-bold">
               <td className="border border-slate-300 px-2.5 py-2 text-center">—</td>
               <td className="border border-slate-300 px-2.5 py-2">
-                TOTAL CONFIRMED ASSETS (NET WORTH)
+                {built.netWorthHeadingLabel}
               </td>
               <td className="border border-slate-300 px-2.5 py-2 text-right font-mono">
                 ₹ {formatINR(summary.totalAssetsINR)}
@@ -180,7 +180,9 @@ export const PrintableCertificateSheet: React.FC<Props> = ({ context }) => {
               <td className="border border-slate-300 px-2.5 py-2 text-right font-mono">
                 {sym} {formatFC(summary.totalAssetsFC)} {cc}
               </td>
-              <td className="border border-slate-300 px-2.5 py-2 text-center">Grand Total</td>
+              <td className="border border-slate-300 px-2.5 py-2 text-center">
+                {built.isProvisionalTotal ? 'Provisional' : 'Confirmed'}
+              </td>
             </tr>
           </tbody>
         </table>

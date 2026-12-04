@@ -80,6 +80,7 @@ export const PreviewStep: React.FC = () => {
     totalAssetsINR: state.summary.totalAssetsINR,
     warnings: state.warnings,
     review: state.reviewDecision,
+    roundingDiscrepancy: state.summary.roundingDiscrepancy,
     openCorrectionIssuesCount: openIssuesCount,
   });
 
@@ -408,7 +409,11 @@ export const PreviewStep: React.FC = () => {
             ))}
             <div className="px-5 py-3.5 bg-[#0071E3]/[0.06] font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-[#E5E5EA]">
               <span className="text-[#1D1D1F] text-sm">
-                TOTAL CONFIRMED ASSETS (NET WORTH)
+                {state.reviewDecision.status === 'approved' &&
+                (!state.summary.roundingDiscrepancy.hasDiscrepancy ||
+                  state.reviewDecision.roundingPolicyConfirmed)
+                  ? 'TOTAL CONFIRMED ASSETS (NET WORTH)'
+                  : 'TOTAL PROVISIONAL ASSETS (NET WORTH — APPROACH B)'}
               </span>
               <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-6 font-mono text-base tabular-nums">
                 <span className="text-[#6E6E73]">
