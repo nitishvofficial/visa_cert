@@ -155,7 +155,7 @@ class Certificate(Base):
     status: Mapped[str] = mapped_column(
         String(32),
         CheckConstraint(
-            "status IN ('draft', 'data_complete', 'pending_ca_review', 'approved', 'generated')",
+            "status IN ('draft', 'data_complete', 'generated', 'correction_required', 'pending_ca_review', 'approved', 'exported')",
             name="ck_cert_status",
         ),
         default="draft",
@@ -176,6 +176,9 @@ class Certificate(Base):
 
     client: Mapped["Client"] = relationship(back_populates="certificates")
     snapshots: Mapped[list["CertificateSnapshot"]] = relationship(
+        back_populates="certificate", cascade="all, delete-orphan"
+    )
+    correction_issues: Mapped[list["CertificateCorrectionIssue"]] = relationship(
         back_populates="certificate", cascade="all, delete-orphan"
     )
     annexures: Mapped[list["Annexure"]] = relationship(
@@ -203,12 +206,58 @@ class CertificateSnapshot(Base):
         UUID(as_uuid=True), ForeignKey("user_profiles.id", ondelete="CASCADE"), nullable=False
     )
     version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(150), default="", nullable=False)
+    correction_reason: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    changed_fields_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON_VARIANT, default=list, nullable=False)
+    validation_result_json: Mapped[dict[str, Any]] = mapped_column(JSON_VARIANT, default=dict, nullable=False)
     snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON_VARIANT, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
     )
 
     certificate: Mapped["Certificate"] = relationship(back_populates="snapshots")
+
+
+class CertificateCorrectionIssue(Base):
+    """Structured correction issues linked to a certificate for review & targeted editing."""
+
+    __tablename__ = "certificate_correction_issues"
+    __table_args__ = (
+        Index("ix_correction_issues_user_cert", "user_id", "certificate_id"),
+        CheckConstraint(
+            "severity IN ('low', 'medium', 'high', 'critical')",
+            name="ck_issue_severity",
+        ),
+        CheckConstraint(
+            "status IN ('open', 'in_progress', 'resolved', 'dismissed')",
+            name="ck_issue_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    certificate_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("certificates.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user_profiles.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    affected_section: Mapped[str] = mapped_column(String(64), default="applicant_details", nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), default="medium", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="open", nullable=False)
+    field_hint: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    created_by: Mapped[str] = mapped_column(String(150), default="", nullable=False)
+    resolved_by: Mapped[str] = mapped_column(String(150), default="", nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, server_default=func.now(), nullable=False
+    )
+
+    certificate: Mapped["Certificate"] = relationship(back_populates="correction_issues")
 
 
 class Annexure(Base):

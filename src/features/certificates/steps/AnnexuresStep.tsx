@@ -619,7 +619,7 @@ export const AnnexuresStep: React.FC = () => {
       )}
 
       {/* Annexure I: Immovable Property */}
-      <section className="space-y-3">
+      <section id="annexure-1" className="space-y-3">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <div className="flex items-center gap-2">
             <h3 className="font-semibold text-sm text-[#1D1D1F]">
@@ -850,7 +850,7 @@ export const AnnexuresStep: React.FC = () => {
       </section>
 
       {/* Annexure II: Liquid Bank Balances */}
-      <section className="space-y-3 pt-5 border-t border-[#E5E5EA]">
+      <section id="annexure-2" className="space-y-3 pt-5 border-t border-[#E5E5EA]">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <div className="flex items-center gap-2">
             <h3 className="font-semibold text-sm text-[#1D1D1F]">
@@ -1012,7 +1012,7 @@ export const AnnexuresStep: React.FC = () => {
       </section>
 
       {/* Annexure III: Annual Family Income (R-INC-001) */}
-      <section className="space-y-3 pt-5 border-t border-[#E5E5EA]">
+      <section id="annexure-3" className="space-y-3 pt-5 border-t border-[#E5E5EA]">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <div className="flex items-center gap-2">
             <h3 className="font-semibold text-sm text-[#1D1D1F]">
@@ -1153,7 +1153,7 @@ export const AnnexuresStep: React.FC = () => {
       {/* Annexure IV: Conditional Education Loan (SR-COND-001 & R-LOAN-001) */}
       {(annexures.educationLoans.length > 0 ||
         (certificateType === 'student_visa' && studentClientDetails.educationLoanAvailed)) && (
-        <section className="space-y-3 pt-5 border-t border-[#E5E5EA]">
+        <section id="annexure-4" className="space-y-3 pt-5 border-t border-[#E5E5EA]">
           <div className="flex flex-wrap justify-between items-center gap-2">
             <div className="flex items-center gap-2">
               <h3 className="font-semibold text-sm text-[#1D1D1F]">
@@ -1300,7 +1300,7 @@ export const AnnexuresStep: React.FC = () => {
       )}
 
       {/* Annexure V: Family Savings & Investments */}
-      <section className="space-y-3 pt-5 border-t border-[#E5E5EA]">
+      <section id="annexure-5" className="space-y-3 pt-5 border-t border-[#E5E5EA]">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <div className="flex items-center gap-2">
             <h3 className="font-semibold text-sm text-[#1D1D1F]">

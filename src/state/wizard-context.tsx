@@ -26,6 +26,18 @@ import type {
   EducationLoanRow,
   FamilySavingsRow,
 } from './types.ts';
+import type {
+  CertificateCorrectionIssue,
+  CertificateVersionRecord,
+  CorrectionIssueSeverity,
+  CorrectionIssueStatus,
+  CorrectionSectionKey,
+} from '../domain/types.ts';
+import {
+  computeDraftFieldDiff,
+  CORRECTION_SECTION_META,
+  MATERIAL_CORRECTION_SECTIONS,
+} from '../domain/rules/correction-diff.ts';
 import {
   INITIAL_CA_DETAILS,
   INITIAL_CURRENCY_DETAILS,
@@ -104,6 +116,40 @@ export interface WizardContextValue {
   setClientAssociation: (clientId: string, certificateId?: string) => void;
   submitCAReviewDecision: (decision: CAReviewDecision) => void;
   markAsGenerated: (mode?: 'draft' | 'final', normalizedUdin?: string, finalizedAt?: string) => void;
+  updateCustomNotes: (notes: string[] | undefined) => void;
+  addCorrectionIssue: (issue: {
+    title: string;
+    description: string;
+    affectedSection: CorrectionSectionKey;
+    severity: CorrectionIssueSeverity;
+    fieldHint?: string;
+    createdBy?: string;
+  }) => CertificateCorrectionIssue;
+  updateCorrectionIssueStatus: (issueId: string, status: CorrectionIssueStatus, resolvedBy?: string) => void;
+  requestCorrection: (
+    reason: string,
+    actorName?: string,
+    issue?: {
+      title: string;
+      description: string;
+      affectedSection: CorrectionSectionKey;
+      severity: CorrectionIssueSeverity;
+      fieldHint?: string;
+    }
+  ) => void;
+  saveCorrectionVersion: (params: {
+    correctionReason: string;
+    actorName: string;
+    resolvedIssueIds?: string[];
+  }) => {
+    version: CertificateVersionRecord;
+    approvalInvalidated: boolean;
+  };
+  setCorrectionModeOpen: (open: boolean) => void;
+  navigateToCorrectionSection: (section: CorrectionSectionKey, fieldHint?: string) => void;
+  clearCorrectionFocus: () => void;
+  setVersionHistory: (versions: CertificateVersionRecord[], currentVersionNo?: number) => void;
+  setCorrectionIssues: (issues: CertificateCorrectionIssue[]) => void;
   setEvidenceContext: (records: EvidenceRecord[]) => void;
   resetDraft: (targetStep?: WizardStep) => void;
   clearStepErrors: () => void;
@@ -139,14 +185,34 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     () => Boolean(loaded.data?.isDemoProfile)
   );
   const [hasBeenGenerated, setHasBeenGenerated] = useState<boolean>(
-    () => Boolean(loaded.data?.hasBeenGenerated && loaded.data?.isFinalized)
+    () => Boolean(loaded.data?.hasBeenGenerated)
   );
   const [isFinalized, setIsFinalized] = useState<boolean>(
     () => Boolean(loaded.data?.isFinalized)
   );
+  const [isExported, setIsExported] = useState<boolean>(
+    () => Boolean(loaded.data?.isExported || (loaded.data?.isFinalized && loaded.data?.exportMode === 'final'))
+  );
   const [finalizedAt, setFinalizedAt] = useState<string | undefined>(
     () => loaded.data?.finalizedAt
   );
+  const [customNotes, setCustomNotes] = useState<string[] | undefined>(
+    () => loaded.data?.customNotes
+  );
+  const [correctionIssues, setCorrectionIssuesState] = useState<CertificateCorrectionIssue[]>(
+    () => loaded.data?.correctionIssues || []
+  );
+  const [versionHistory, setVersionHistoryState] = useState<CertificateVersionRecord[]>(
+    () => loaded.data?.versionHistory || []
+  );
+  const [currentVersionNo, setCurrentVersionNo] = useState<number>(
+    () => loaded.data?.currentVersionNo || 1
+  );
+  const [correctionModeOpen, setCorrectionModeOpen] = useState<boolean>(false);
+  const [activeCorrectionFocus, setActiveCorrectionFocus] = useState<{
+    section: CorrectionSectionKey;
+    fieldHint?: string;
+  } | null>(null);
   const [activeStep, setActiveStep] = useState<WizardStep>(
     () => loaded.data?.activeStep || 'entry'
   );
@@ -306,10 +372,16 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       totalAssetsINR: engineReport.summary.totalAssetsINR,
       warnings: engineReport.warnings,
     });
+    const openIssuesCount = correctionIssues.filter(
+      (i) => i.status === 'open' || i.status === 'in_progress'
+    ).length;
     return determineCertificateStatus({
       isDataComplete: eligibility.isDataComplete,
       review: reviewDecision,
       hasBeenGenerated,
+      isExported,
+      hasCorrectionRequest: reviewDecision.status === 'correction_requested',
+      openCorrectionIssuesCount: openIssuesCount,
     });
   }, [
     certificateType,
@@ -321,6 +393,8 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     engineReport.warnings,
     reviewDecision,
     hasBeenGenerated,
+    isExported,
+    correctionIssues,
   ]);
 
   const getSerializableDraft = useCallback((): WizardDraftPayload => {
@@ -332,6 +406,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       isDemoProfile,
       hasBeenGenerated,
       isFinalized,
+      isExported,
       exportMode: isFinalized ? 'final' : 'draft',
       finalizedAt,
       udin: caDetails.udin || '',
@@ -343,7 +418,11 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       studentClientDetails,
       touristClientDetails,
       annexures,
+      customNotes,
       reviewDecision,
+      correctionIssues,
+      versionHistory,
+      currentVersionNo,
     };
   }, [
     certificateId,
@@ -351,6 +430,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     isDemoProfile,
     hasBeenGenerated,
     isFinalized,
+    isExported,
     finalizedAt,
     activeStep,
     certificateType,
@@ -360,7 +440,12 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     studentClientDetails,
     touristClientDetails,
     annexures,
+    customNotes,
     reviewDecision,
+    correctionIssues,
+    versionHistory,
+    currentVersionNo,
+    caDetails.udin,
   ]);
 
   // Persist State Changes to Session Storage (key: visacert_draft)
@@ -471,6 +556,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     );
     setHasBeenGenerated(false);
     setIsFinalized(false);
+    setIsExported(false);
     setFinalizedAt(undefined);
   }, []);
 
@@ -722,6 +808,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     const finalizedFlag = Boolean(payload.isFinalized || payload.exportMode === 'final');
     setHasBeenGenerated(Boolean(finalizedFlag || payload.hasBeenGenerated));
     setIsFinalized(finalizedFlag);
+    setIsExported(Boolean(payload.isExported || (finalizedFlag && payload.exportMode === 'final')));
     setFinalizedAt(payload.finalizedAt);
     setActiveStep(payload.activeStep || 'cert_select');
     setCertificateTypeState(payload.certificateType || 'student_visa');
@@ -737,7 +824,13 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       payload.touristClientDetails || INITIAL_TOURIST_CLIENT_DETAILS
     );
     setAnnexuresState(payload.annexures || INITIAL_ANNEXURES);
+    setCustomNotes(payload.customNotes);
     setReviewDecision(payload.reviewDecision || INITIAL_REVIEW_DECISION);
+    setCorrectionIssuesState(payload.correctionIssues || []);
+    setVersionHistoryState(payload.versionHistory || []);
+    setCurrentVersionNo(payload.currentVersionNo || (payload.versionHistory?.length ? Math.max(...payload.versionHistory.map((v) => v.versionNo)) : 1));
+    setCorrectionModeOpen(false);
+    setActiveCorrectionFocus(null);
     setStepErrors({});
     setIsDirty(false);
   }, []);
@@ -768,18 +861,256 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
 
   const markAsGenerated = useCallback(
     (mode: 'draft' | 'final' = 'final', normalizedUdin?: string, nextFinalizedAt?: string) => {
-      if (mode !== 'final') {
+      const currentSnapshot = getSerializableDraft();
+      setVersionHistoryState((prev) => {
+        if (prev.length > 0) return prev;
+        const v1: CertificateVersionRecord = {
+          versionNo: 1,
+          createdAt: new Date().toISOString(),
+          createdBy: caDetails.caName || 'Practitioner',
+          correctionReason: 'Original generated certificate',
+          changedFields: [],
+          validationResult: {
+            valid: engineReport.blockingErrorCount === 0 && engineReport.summary.totalAssetsINR > 0,
+            issues: engineReport.warnings.filter((w) => w.severity === 'blocking').map((w) => w.message),
+          },
+          snapshot: currentSnapshot as unknown as Record<string, unknown>,
+        };
+        return [v1];
+      });
+
+      if (mode === 'draft') {
+        setHasBeenGenerated(true);
+        setIsExported(false);
         return;
       }
+
       if (normalizedUdin) {
         setCADetailsState((prev) => ({ ...prev, udin: normalizedUdin }));
       }
       setIsFinalized(true);
+      setIsExported(true);
       setHasBeenGenerated(true);
       setFinalizedAt(nextFinalizedAt || new Date().toISOString());
     },
+    [caDetails.caName, engineReport.blockingErrorCount, engineReport.summary.totalAssetsINR, engineReport.warnings, getSerializableDraft]
+  );
+
+  const updateCustomNotes = useCallback(
+    (notes: string[] | undefined) => {
+      setCustomNotes(notes);
+      invalidateApprovalIfEdited();
+      setIsDirty(true);
+    },
+    [invalidateApprovalIfEdited]
+  );
+
+  const addCorrectionIssue = useCallback(
+    (issueInput: {
+      title: string;
+      description: string;
+      affectedSection: CorrectionSectionKey;
+      severity: CorrectionIssueSeverity;
+      fieldHint?: string;
+      createdBy?: string;
+    }): CertificateCorrectionIssue => {
+      const newIssue: CertificateCorrectionIssue = {
+        id: generateSecureId('issue'),
+        title: issueInput.title.trim(),
+        description: issueInput.description.trim(),
+        affectedSection: issueInput.affectedSection,
+        severity: issueInput.severity,
+        status: 'open',
+        fieldHint: issueInput.fieldHint?.trim(),
+        createdBy: issueInput.createdBy || caDetails.caName || 'Practitioner',
+        createdAt: new Date().toISOString(),
+      };
+      setCorrectionIssuesState((prev) => [newIssue, ...prev]);
+      setIsDirty(true);
+      return newIssue;
+    },
+    [caDetails.caName]
+  );
+
+  const updateCorrectionIssueStatus = useCallback(
+    (issueId: string, status: CorrectionIssueStatus, resolvedBy?: string) => {
+      setCorrectionIssuesState((prev) =>
+        prev.map((item) => {
+          if (item.id !== issueId) return item;
+          const isResolved = status === 'resolved' || status === 'dismissed';
+          return {
+            ...item,
+            status,
+            resolvedBy: isResolved ? resolvedBy || caDetails.caName || 'Practitioner' : undefined,
+            resolvedAt: isResolved ? new Date().toISOString() : undefined,
+          };
+        })
+      );
+      setIsDirty(true);
+    },
+    [caDetails.caName]
+  );
+
+  const requestCorrection = useCallback(
+    (
+      reason: string,
+      actorName?: string,
+      issue?: {
+        title: string;
+        description: string;
+        affectedSection: CorrectionSectionKey;
+        severity: CorrectionIssueSeverity;
+        fieldHint?: string;
+      }
+    ) => {
+      const currentSnapshot = getSerializableDraft();
+      setVersionHistoryState((prev) => {
+        if (prev.length > 0) return prev;
+        return [
+          {
+            versionNo: 1,
+            createdAt: new Date().toISOString(),
+            createdBy: actorName || caDetails.caName || 'Practitioner',
+            correctionReason: 'Original certificate before correction',
+            changedFields: [],
+            validationResult: {
+              valid: engineReport.blockingErrorCount === 0,
+              issues: engineReport.warnings.filter((w) => w.severity === 'blocking').map((w) => w.message),
+            },
+            snapshot: currentSnapshot as unknown as Record<string, unknown>,
+          },
+        ];
+      });
+      setReviewDecision((prev) => ({
+        ...prev,
+        status: 'correction_requested',
+        reviewedBy: actorName || prev.reviewedBy || caDetails.caName || 'CA Reviewer',
+        reviewedAt: new Date().toISOString(),
+        notes: reason.trim() || prev.notes,
+        checklistConfirmed: false,
+      }));
+      setIsFinalized(false);
+      setIsExported(false);
+      if (issue) {
+        addCorrectionIssue({ ...issue, createdBy: actorName });
+      }
+      setCorrectionModeOpen(true);
+      setIsDirty(true);
+    },
+    [addCorrectionIssue, caDetails.caName, engineReport.blockingErrorCount, engineReport.warnings, getSerializableDraft]
+  );
+
+  const saveCorrectionVersion = useCallback(
+    (params: {
+      correctionReason: string;
+      actorName: string;
+      resolvedIssueIds?: string[];
+    }) => {
+      const resolvedSet = new Set(params.resolvedIssueIds || []);
+      if (resolvedSet.size > 0) {
+        setCorrectionIssuesState((prev) =>
+          prev.map((item) =>
+            resolvedSet.has(item.id)
+              ? {
+                  ...item,
+                  status: 'resolved',
+                  resolvedBy: params.actorName,
+                  resolvedAt: new Date().toISOString(),
+                }
+              : item
+          )
+        );
+      }
+
+      const nextSnapshot = getSerializableDraft();
+      const prevRecord = versionHistory[0];
+      const prevSnapshot = prevRecord
+        ? (prevRecord.snapshot as unknown as Partial<WizardDraftPayload>)
+        : null;
+      const changedFields = computeDraftFieldDiff(prevSnapshot, nextSnapshot);
+      const approvalInvalidated =
+        changedFields.some((c) => MATERIAL_CORRECTION_SECTIONS.has(c.section)) ||
+        reviewDecision.status === 'approved';
+
+      if (approvalInvalidated) {
+        setReviewDecision((prev) => ({
+          ...prev,
+          status: prev.status === 'correction_requested' ? 'correction_requested' : 'pending',
+          checklistConfirmed: false,
+        }));
+      }
+      setIsFinalized(false);
+      setIsExported(false);
+      setFinalizedAt(undefined);
+
+      const nextVerNo = (versionHistory.length > 0 ? Math.max(...versionHistory.map((v) => v.versionNo)) : 0) + 1;
+      const blockingMsgs = engineReport.warnings
+        .filter((w) => w.severity === 'blocking')
+        .map((w) => w.message);
+      const newVer: CertificateVersionRecord = {
+        versionNo: nextVerNo,
+        createdAt: new Date().toISOString(),
+        createdBy: params.actorName || caDetails.caName || 'Practitioner',
+        correctionReason: params.correctionReason.trim() || `Correction v${nextVerNo}`,
+        changedFields,
+        validationResult: {
+          valid: blockingMsgs.length === 0 && engineReport.summary.totalAssetsINR > 0,
+          issues: blockingMsgs,
+        },
+        snapshot: nextSnapshot as unknown as Record<string, unknown>,
+      };
+      setVersionHistoryState((prev) => [newVer, ...prev]);
+      setCurrentVersionNo(nextVerNo);
+      setIsDirty(false);
+
+      return { version: newVer, approvalInvalidated };
+    },
+    [
+      caDetails.caName,
+      engineReport.summary.totalAssetsINR,
+      engineReport.warnings,
+      getSerializableDraft,
+      reviewDecision.status,
+      versionHistory,
+    ]
+  );
+
+  const navigateToCorrectionSection = useCallback(
+    (section: CorrectionSectionKey, fieldHint?: string) => {
+      const target = CORRECTION_SECTION_META[section];
+      setActiveCorrectionFocus({ section, fieldHint });
+      setCorrectionModeOpen(false);
+      setActiveStep(target.step);
+      setStepErrors({});
+      if (target.anchorId && typeof document !== 'undefined') {
+        setTimeout(() => {
+          const el = document.getElementById(target.anchorId as string);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
+      }
+    },
     []
   );
+
+  const clearCorrectionFocus = useCallback(() => {
+    setActiveCorrectionFocus(null);
+  }, []);
+
+  const setVersionHistory = useCallback(
+    (versions: CertificateVersionRecord[], nextVer?: number) => {
+      setVersionHistoryState(versions);
+      if (nextVer !== undefined) {
+        setCurrentVersionNo(nextVer);
+      } else if (versions.length > 0) {
+        setCurrentVersionNo(Math.max(...versions.map((v) => v.versionNo)));
+      }
+    },
+    []
+  );
+
+  const setCorrectionIssues = useCallback((issues: CertificateCorrectionIssue[]) => {
+    setCorrectionIssuesState(issues);
+  }, []);
 
   const resetDraft = useCallback(
     (targetStep: WizardStep = 'cert_select') => {
@@ -789,6 +1120,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       setIsDemoProfile(false);
       setHasBeenGenerated(false);
       setIsFinalized(false);
+      setIsExported(false);
       setFinalizedAt(undefined);
       setActiveStep(targetStep);
       setCertificateTypeState('student_visa');
@@ -798,7 +1130,13 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       setStudentClientDetailsState(INITIAL_STUDENT_CLIENT_DETAILS);
       setTouristClientDetailsState(INITIAL_TOURIST_CLIENT_DETAILS);
       setAnnexuresState(INITIAL_ANNEXURES);
+      setCustomNotes(undefined);
       setReviewDecision(INITIAL_REVIEW_DECISION);
+      setCorrectionIssuesState([]);
+      setVersionHistoryState([]);
+      setCurrentVersionNo(1);
+      setCorrectionModeOpen(false);
+      setActiveCorrectionFocus(null);
       setStepErrors({});
       setIsDirty(false);
     },
@@ -816,6 +1154,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       isDemoProfile,
       hasBeenGenerated,
       isFinalized,
+      isExported,
       finalizedAt,
       lifecycleStatus,
       activeStep,
@@ -827,6 +1166,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       touristClientDetails,
       clientDetails,
       annexures,
+      customNotes,
       summary: engineReport.summary,
       rowConvertedFC: engineReport.rowConvertedFC,
       totalAssetsWords: engineReport.totalAssetsWords,
@@ -834,6 +1174,11 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       warnings: engineReport.warnings,
       blockingErrorCount: engineReport.blockingErrorCount,
       reviewDecision,
+      correctionIssues,
+      versionHistory,
+      currentVersionNo,
+      correctionModeOpen,
+      activeCorrectionFocus,
       storageStatus,
       storageWarning,
       stepErrors,
@@ -845,6 +1190,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       isDemoProfile,
       hasBeenGenerated,
       isFinalized,
+      isExported,
       finalizedAt,
       lifecycleStatus,
       activeStep,
@@ -856,8 +1202,14 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       touristClientDetails,
       clientDetails,
       annexures,
+      customNotes,
       engineReport,
       reviewDecision,
+      correctionIssues,
+      versionHistory,
+      currentVersionNo,
+      correctionModeOpen,
+      activeCorrectionFocus,
       storageStatus,
       storageWarning,
       stepErrors,
@@ -886,6 +1238,16 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       setClientAssociation,
       submitCAReviewDecision,
       markAsGenerated,
+      updateCustomNotes,
+      addCorrectionIssue,
+      updateCorrectionIssueStatus,
+      requestCorrection,
+      saveCorrectionVersion,
+      setCorrectionModeOpen,
+      navigateToCorrectionSection,
+      clearCorrectionFocus,
+      setVersionHistory,
+      setCorrectionIssues,
       setEvidenceContext,
       resetDraft,
       clearStepErrors,
@@ -912,6 +1274,15 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       setClientAssociation,
       submitCAReviewDecision,
       markAsGenerated,
+      updateCustomNotes,
+      addCorrectionIssue,
+      updateCorrectionIssueStatus,
+      requestCorrection,
+      saveCorrectionVersion,
+      navigateToCorrectionSection,
+      clearCorrectionFocus,
+      setVersionHistory,
+      setCorrectionIssues,
       resetDraft,
       clearStepErrors,
       validateCurrentStep,

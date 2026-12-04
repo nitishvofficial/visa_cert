@@ -42,6 +42,7 @@ export interface CertificateRenderContext {
   totalAssetsWords: string;
   annualIncomeWords: string;
   reviewDecision: CAReviewDecision;
+  customNotes?: string[];
 }
 
 export interface BuiltCertificateContent {
@@ -126,25 +127,33 @@ export function buildCertificateContent(
     : '[Pending Attestation] (Manual Entry — Unverified)';
 
   const isApproved =
-    lifecycleStatus === 'approved' || lifecycleStatus === 'generated';
+    ctx.reviewDecision?.status === 'approved' &&
+    (lifecycleStatus === 'approved' ||
+      lifecycleStatus === 'exported' ||
+      (lifecycleStatus === 'generated' && Boolean(ctx.isFinalized)));
   const isFinalExport =
     !isDemoProfile &&
-    (ctx.exportMode === 'final' || Boolean(ctx.isFinalized) || lifecycleStatus === 'generated') &&
+    isApproved &&
+    (ctx.exportMode === 'final' || Boolean(ctx.isFinalized) || lifecycleStatus === 'exported') &&
     Boolean(caDetails.udin?.trim());
 
   const prototypeBanner = isDemoProfile
     ? 'PROVISIONAL PROTOTYPE DEMONSTRATION — NOT A FINAL CA CERTIFICATE'
-    : isFinalExport
-      ? 'FINAL CERTIFICATE EXPORT — CA APPROVED (MANUAL UDIN SYNTAX VALIDATED; NOT VERIFIED VIA ICAI PORTAL API)'
-      : isApproved
-        ? 'PROVISIONAL DRAFT — CA REVIEWED, PENDING FINAL UDIN EXPORT'
-        : 'PROVISIONAL DRAFT — PENDING CA REVIEW, PHYSICAL SIGN-OFF & ICAI UDIN VERIFICATION';
+    : lifecycleStatus === 'correction_required'
+      ? 'CORRECTION REQUIRED — NOT FOR FINAL SUBMISSION'
+      : isFinalExport
+        ? 'FINAL CERTIFICATE EXPORT — CA REVIEWED (MANUAL UDIN SYNTAX VALIDATED; NOT VERIFIED VIA ICAI PORTAL API)'
+        : isApproved
+          ? 'CA REVIEWED — PENDING FINAL UDIN EXPORT'
+          : lifecycleStatus === 'generated'
+            ? 'GENERATED PREVIEW — PENDING CA REVIEW & APPROVAL (NOT YET APPROVED)'
+            : 'PROVISIONAL DRAFT — PENDING CA REVIEW, PHYSICAL SIGN-OFF & ICAI UDIN VERIFICATION';
 
   const prototypeFooterNotice = isDemoProfile
     ? '[PROTOTYPE NOTICE: Generated using VisaCert Studio for stakeholder review and CA verification. UDIN is manually entered and not validated via ICAI API.]'
     : isFinalExport
-      ? '[Final Export — Generated using VisaCert Studio. UDIN format validated syntactically; confirm authenticity on the official ICAI UDIN Portal.]'
-      : '[DRAFT EXPORT — VisaCert Studio. Verify manual UDIN on the ICAI UDIN Portal before official visa submission.]';
+      ? '[Final Export — Generated using VisaCert Studio. UDIN format validated syntactically only (no live ICAI Portal API verification); confirm authenticity on the official ICAI UDIN Portal.]'
+      : '[DRAFT EXPORT — VisaCert Studio. Not CA-approved for final submission; verify UDIN on the ICAI UDIN Portal before official visa submission.]';
 
   const demoWatermark = isDemoProfile ? 'DEMO — FICTIONAL DATA' : undefined;
   const draftWatermark =
@@ -165,12 +174,14 @@ export function buildCertificateContent(
       `Based on the records and supporting documents examined by me, the aggregate value of the family properties considered for this assessment is Foreign denominated Currency & the aggregate Ex-${currencyCode} ${formatFC(summary.totalAssetsFC)} (${totalAssetsWords}), subject to the basis of valuation and supporting documentation detailed in the accompanying statement.`,
     ];
 
-    const notes = [
+    const defaultNotes = [
       `1. Exchange rate of Rs. ${rateFormatted} per 1 ${currencyCode} has been considered for the preparation of this report and foreign currency amounts are rounded off to two decimal places. [Note 1 wording adaptation per UNRES-NOTE-002 — pending final CA confirmation].`,
       `2. The above assessment has been made based on the information and documents furnished to me by the concerned parties, including the relevant property records and valuation/supporting documents available for my examination.`,
       `3. The values stated herein are based on the documents and information provided and should be read together with the detailed statement forming part of this certificate.`,
       `4. This certificate is issued at the request of the applicant/family solely for the purpose of demonstrating financial capacity in connection with the proposed higher studies in ${country} and should not be used for any other purpose without our prior written consent. [ADAPTATION - PENDING CA APPROVAL per UNRES-NOTE-001].`,
     ];
+    const notes =
+      ctx.customNotes && ctx.customNotes.length > 0 ? ctx.customNotes : defaultNotes;
 
     return {
       documentTitle: 'CERTIFICATE OF FINANCIAL CAPACITY',
@@ -226,10 +237,12 @@ export function buildCertificateContent(
     `Based on the financial records and supporting documents produced before me and examined by me, they have adequate financial resources to meet the expenses associated with their proposed visit, including round-trip airfare, accommodation, travel and other incidental expenses. The expenses relating to their proposed visit to ${country} are intended to be borne by the applicants from their own financial resources. Total confirmed Net Worth equals Ex-${currencyCode} ${formatFC(summary.totalAssetsFC)} (${totalAssetsWords}).`,
   ];
 
-  const notes = [
+  const defaultNotes = [
     `1. Exchange rate of Rs. ${rateFormatted} per 1 ${currencyCode} has been considered for the preparation of this report and foreign currency amounts are rounded off to two decimal places. [Note 1 wording adaptation per UNRES-NOTE-002 — pending final CA confirmation].`,
     `2. This certificate is issued based on the information and documents made available to me and is intended solely for submission in connection with their proposed visit to ${country}. [ADAPTATION - PENDING CA APPROVAL per UNRES-NOTE-001].`,
   ];
+  const notes =
+    ctx.customNotes && ctx.customNotes.length > 0 ? ctx.customNotes : defaultNotes;
 
   return {
     documentTitle: 'NET WORTH CERTIFICATE',

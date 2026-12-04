@@ -1,0 +1,269 @@
+"""Regression tests for Certificate Review, Correction, Versioning, and Issue Tracking APIs."""
+
+from __future__ import annotations
+
+import uuid
+from decimal import Decimal
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.auth.jwt_verifier import AuthenticatedSupabaseUser, get_current_user
+from app.core.config import Settings
+from app.db.base import Base
+from app.db.models import UserProfile
+from app.db.session import get_db
+from app.main import create_app
+
+
+def _make_test_app():
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    user_a = AuthenticatedSupabaseUser(
+        id=uuid.uuid4(),
+        email="ca.alpha@example.com",
+        full_name="CA Alpha",
+        email_verified=True,
+        role="authenticated",
+    )
+    user_b = AuthenticatedSupabaseUser(
+        id=uuid.uuid4(),
+        email="ca.beta@example.com",
+        full_name="CA Beta",
+        email_verified=True,
+        role="authenticated",
+    )
+    active_user = {"current": user_a}
+
+    with SessionLocal() as db:
+        db.add(UserProfile(id=user_a.id, email=user_a.email, full_name=user_a.full_name))
+        db.add(UserProfile(id=user_b.id, email=user_b.email, full_name=user_b.full_name))
+        db.commit()
+
+    settings = Settings(APP_ENV="test")
+    app = create_app(settings)
+
+    def _override_db():
+        with SessionLocal() as db:
+            yield db
+
+    def _override_user():
+        return active_user["current"]
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_current_user] = _override_user
+    return app, active_user, user_a, user_b
+
+
+def _sample_snapshot(passport="P1234567", bank_inr=1500000, rate=84.5, approved=False):
+    return {
+        "certificateType": "tourist_visa",
+        "caDetails": {
+            "caName": "CA Alpha",
+            "capacity": "individual",
+            "membershipNumber": "123456",
+            "firmName": "Alpha & Co",
+            "firmRegistrationNumber": "",
+            "registeredAddress": "Hyderabad",
+            "dateOfReport": "2026-12-04",
+            "place": "Hyderabad",
+            "udin": "26123456AAAA123456",
+        },
+        "currencyDetails": {
+            "proposedCountryOfVisit": "United States",
+            "currencyCode": "USD",
+            "currencyName": "US Dollar",
+            "currencySymbol": "$",
+            "exchangeRateINR": rate,
+        },
+        "touristClientDetails": {
+            "certificateType": "tourist_visa",
+            "applicants": [
+                {
+                    "id": "a1",
+                    "fullName": "Suresh Kumar",
+                    "relationshipToInviter": "Father",
+                    "passportNumber": passport,
+                },
+                {
+                    "id": "a2",
+                    "fullName": "Lakshmi Kumar",
+                    "relationshipToInviter": "Mother",
+                    "passportNumber": "M9988776",
+                },
+            ],
+            "permanentAddress": "Visakhapatnam",
+            "inviterName": "Aarav Kumar",
+            "inviterGender": "male",
+            "inviterForeignAddress": "Austin, TX",
+            "purposeOfVisit": "tourist_visa",
+            "inviterStatus": "employed",
+        },
+        "annexures": {
+            "immovableProperties": [{"id": "p1", "amountINR": 6000000, "ownershipPercentage": 100}],
+            "bankBalances": [{"id": "b1", "amountINR": bank_inr, "ownershipPercentage": 100}],
+            "annualIncomes": [{"id": "i1", "amountINR": 1200000}],
+            "educationLoans": [],
+            "familySavings": [{"id": "s1", "amountINR": 3500000, "ownershipPercentage": 100}],
+        },
+        "reviewDecision": {
+            "status": "approved" if approved else "pending",
+            "reviewedBy": "CA Alpha" if approved else "",
+            "notes": "",
+            "checklistConfirmed": approved,
+            "statutoryWordingConfirmed": approved,
+        },
+    }
+
+
+def test_correction_versioning_issues_approval_invalidation_and_isolation():
+    app, active_user, user_a, user_b = _make_test_app()
+    client = TestClient(app)
+
+    # 1. Create initial certificate (v1)
+    put_res = client.put(
+        "/api/certificates/cert-corr-1",
+        json={
+            "clientId": "cli-1",
+            "title": "Suresh Kumar — Tourist Visa",
+            "certificateType": "tourist_visa",
+            "status": "data_complete",
+            "totalAssetsINR": 11000000,
+            "totalAssetsFC": 130177.51,
+            "currencyCode": "USD",
+            "currencySymbol": "$",
+            "snapshot": _sample_snapshot(),
+        },
+    )
+    assert put_res.status_code == 200
+
+    # 2. Approve explicitly -> status becomes approved
+    app_res = client.post(
+        "/api/certificates/cert-corr-1/approve",
+        json={
+            "reviewedBy": "CA Alpha",
+            "notes": "Verified",
+            "checklistConfirmed": True,
+            "statutoryWordingConfirmed": True,
+        },
+    )
+    assert app_res.status_code == 200
+    assert app_res.json()["certificate"]["status"] == "approved"
+
+    # 3. Request correction + log issue -> status returns to correction_required and approval is invalidated
+    req_res = client.post(
+        "/api/certificates/cert-corr-1/corrections/request",
+        json={
+            "reason": "Passport number and bank balance need correction",
+            "issue": {
+                "title": "Incorrect applicant passport number",
+                "description": "Update passport for Suresh Kumar",
+                "affectedSection": "applicant_details",
+                "severity": "high",
+            },
+        },
+    )
+    assert req_res.status_code == 200
+    assert req_res.json()["certificate"]["status"] == "correction_required"
+    issue_id = req_res.json()["issue"]["id"]
+
+    # Cannot approve or finalize while open issue remains
+    blocked_approve = client.post(
+        "/api/certificates/cert-corr-1/approve",
+        json={
+            "reviewedBy": "CA Alpha",
+            "notes": "Try premature approve",
+            "checklistConfirmed": True,
+            "statutoryWordingConfirmed": True,
+        },
+    )
+    assert blocked_approve.status_code == 400
+
+    # 4. Save correction v2 with updated passport, bank balance, FX rate & resolve issue
+    save_res = client.post(
+        "/api/certificates/cert-corr-1/corrections/save",
+        json={
+            "title": "Suresh Kumar — Tourist Visa",
+            "certificateType": "tourist_visa",
+            "currencyCode": "USD",
+            "currencySymbol": "$",
+            "correctionReason": "Corrected passport number, bank balance, and FX rate",
+            "snapshot": _sample_snapshot(passport="P7654321", bank_inr=2000000, rate=85.0, approved=True),
+            "resolvedIssueIds": [issue_id],
+        },
+    )
+    assert save_res.status_code == 200
+    save_body = save_res.json()
+    assert save_body["version"]["versionNo"] == 2
+    assert save_body["approvalInvalidated"] is True
+    assert save_body["certificate"]["status"] == "pending_ca_review"
+    assert Decimal(str(save_body["certificate"]["totalAssetsINR"])) == Decimal("11500000.0")
+    changed_fields = {c["field"] for c in save_body["changedFields"]}
+    assert "touristClientDetails.applicants" in changed_fields
+    assert "annexures.bankBalances" in changed_fields
+    assert "currencyDetails.exchangeRateINR" in changed_fields
+
+    # 5. Verify v1 remains preserved and comparable with v2
+    vers_res = client.get("/api/certificates/cert-corr-1/versions")
+    assert vers_res.status_code == 200
+    assert len(vers_res.json()["versions"]) == 2
+
+    v1_res = client.get("/api/certificates/cert-corr-1/versions/1")
+    assert v1_res.status_code == 200
+    assert v1_res.json()["version"]["snapshot"]["touristClientDetails"]["applicants"][0]["passportNumber"] == "P1234567"
+
+    cmp_res = client.get("/api/certificates/cert-corr-1/versions/compare?from_version=1&to_version=2")
+    assert cmp_res.status_code == 200
+    assert len(cmp_res.json()["changedFields"]) >= 3
+
+    # 6. Re-approve and finalize -> status becomes exported
+    reapprove = client.post(
+        "/api/certificates/cert-corr-1/approve",
+        json={
+            "reviewedBy": "CA Alpha",
+            "notes": "Re-approved after v2 correction",
+            "checklistConfirmed": True,
+            "statutoryWordingConfirmed": True,
+        },
+    )
+    assert reapprove.status_code == 200
+    assert reapprove.json()["certificate"]["status"] == "approved"
+
+    fin_res = client.post(
+        "/api/certificates/cert-corr-1/finalize",
+        json={"udin": "26123456AAAA123456"},
+    )
+    assert fin_res.status_code == 200
+    assert fin_res.json()["certificate"]["status"] == "exported"
+
+    # 7. Cross-tenant isolation: User B cannot access User A's versions, issues, or corrections
+    active_user["current"] = user_b
+    assert client.get("/api/certificates/cert-corr-1/versions").status_code == 404
+    assert client.get("/api/certificates/cert-corr-1/issues").status_code == 404
+    assert (
+        client.post(
+            "/api/certificates/cert-corr-1/corrections/request",
+            json={"reason": "Unauthorized"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/certificates/cert-corr-1/approve",
+            json={
+                "reviewedBy": "CA Beta",
+                "notes": "Unauthorized",
+                "checklistConfirmed": True,
+                "statutoryWordingConfirmed": True,
+            },
+        ).status_code
+        == 404
+    )

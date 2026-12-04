@@ -26,9 +26,61 @@ export type CertificateFinalEligibility = 'provisional_only' | 'final_certified'
 export type CertificateLifecycleStatus =
   | 'draft'
   | 'data_complete'
+  | 'generated'
+  | 'correction_required'
   | 'pending_ca_review'
   | 'approved'
-  | 'generated';
+  | 'exported';
+
+export type CorrectionSectionKey =
+  | 'applicant_details'
+  | 'annexure_1'
+  | 'annexure_2'
+  | 'annexure_3'
+  | 'annexure_4'
+  | 'annexure_5'
+  | 'currency_fx'
+  | 'certificate_notes'
+  | 'financial_summary'
+  | 'ca_details';
+
+export type CorrectionIssueSeverity = 'low' | 'medium' | 'high' | 'critical';
+export type CorrectionIssueStatus = 'open' | 'in_progress' | 'resolved' | 'dismissed';
+
+export interface CertificateCorrectionIssue {
+  id: string;
+  title: string;
+  description: string;
+  affectedSection: CorrectionSectionKey;
+  severity: CorrectionIssueSeverity;
+  status: CorrectionIssueStatus;
+  createdBy: string;
+  createdAt: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  fieldHint?: string;
+}
+
+export interface FieldChangeEntry {
+  field: string;
+  label: string;
+  section: CorrectionSectionKey;
+  previousValue: string;
+  newValue: string;
+}
+
+export interface CertificateVersionRecord {
+  versionNo: number;
+  createdAt: string;
+  createdBy: string;
+  correctionReason: string;
+  changedFields: FieldChangeEntry[];
+  validationResult: {
+    valid: boolean;
+    issues: string[];
+  };
+  snapshot: Record<string, unknown>;
+}
 
 export interface RoundingDiscrepancyInfo {
   hasDiscrepancy: boolean;
@@ -159,6 +211,7 @@ export interface CAReviewDecision {
   reviewedAt?: string;
   notes: string;
   checklistConfirmed: boolean;
+  statutoryWordingConfirmed?: boolean;
 }
 
 export interface AuditEvent {

@@ -6,8 +6,11 @@ import {
   ClipboardCheck,
   Copy,
   Download,
+  Edit3,
   FileText,
+  History,
   Printer,
+  RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { useWizard } from '../../../state/wizard-context.tsx';
@@ -23,14 +26,24 @@ import {
 } from '../../../domain/rules/certificate-rules.ts';
 import { validateIcaiUdin } from '../../../domain/validation/schemas.ts';
 import {
+  buildCertificateContent,
   buildPlainTextCertificate,
   type CertificateRenderContext,
 } from '../../../domain/templates/certificate-builders.ts';
 import { downloadCertificatePdf } from '../../../infrastructure/pdf/pdf-renderers.ts';
 import { PrintableCertificateSheet } from '../components/PrintableCertificateSheet.tsx';
+import { CorrectionWorkspace } from '../components/CorrectionWorkspace.tsx';
+import { VersionHistoryPanel } from '../components/VersionHistoryPanel.tsx';
 
 export const PreviewStep: React.FC = () => {
-  const { state, updateCADetails, markAsGenerated } = useWizard();
+  const {
+    state,
+    updateCADetails,
+    updateCustomNotes,
+    markAsGenerated,
+    requestCorrection,
+    setCorrectionModeOpen,
+  } = useWizard();
   const {
     saveActiveCertificateToWorkspace,
     finalizeActiveCertificate,
@@ -40,12 +53,19 @@ export const PreviewStep: React.FC = () => {
 
   const [copiedNotice, setCopiedNotice] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [pdfDownloading, setPdfDownloading] = useState<'draft' | 'final' | null>(null);
+  const [pdfDownloading, setPdfDownloading] = useState<'draft' | 'final' | 'regenerate' | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [finalNotice, setFinalNotice] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [notesEditorOpen, setNotesEditorOpen] = useState(false);
+  const [notesDraft, setNotesDraft] = useState('');
 
   const currencyCode = (state.currencyDetails.currencyCode || 'USD').toUpperCase();
   const currencySymbol = state.currencyDetails.currencySymbol || '$';
+
+  const openIssuesCount = state.correctionIssues.filter(
+    (i) => i.status === 'open' || i.status === 'in_progress'
+  ).length;
 
   const udinValidation = validateIcaiUdin(
     state.caDetails.udin,
@@ -60,11 +80,12 @@ export const PreviewStep: React.FC = () => {
     totalAssetsINR: state.summary.totalAssetsINR,
     warnings: state.warnings,
     review: state.reviewDecision,
+    openCorrectionIssuesCount: openIssuesCount,
   });
 
   const renderContext: CertificateRenderContext = {
     certificateId: state.certificateId,
-    version: '2.0.0',
+    version: `v${state.currentVersionNo}`,
     certificateType: state.certificateType,
     lifecycleStatus: state.lifecycleStatus,
     exportMode: state.isFinalized ? 'final' : 'draft',
@@ -82,6 +103,23 @@ export const PreviewStep: React.FC = () => {
     totalAssetsWords: state.totalAssetsWords,
     annualIncomeWords: state.annualIncomeWords,
     reviewDecision: state.reviewDecision,
+    customNotes: state.customNotes,
+  };
+
+  const handleOpenNotesEditor = () => {
+    const built = buildCertificateContent(renderContext);
+    setNotesDraft((state.customNotes && state.customNotes.length > 0 ? state.customNotes : built.notes).join('\n'));
+    setNotesEditorOpen((v) => !v);
+  };
+
+  const handleSaveCustomNotes = () => {
+    const lines = notesDraft
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    updateCustomNotes(lines.length > 0 ? lines : undefined);
+    setNotesEditorOpen(false);
+    setFinalNotice('Certificate notes updated. Prior CA approval invalidated if previously approved.');
   };
 
   const handleCopyLegalText = () => {
@@ -103,8 +141,13 @@ export const PreviewStep: React.FC = () => {
     setFinalNotice(null);
     setPdfDownloading('draft');
     try {
+      markAsGenerated('draft');
       await downloadCertificatePdf({
         ...renderContext,
+        lifecycleStatus:
+          state.lifecycleStatus === 'approved' || state.lifecycleStatus === 'exported'
+            ? state.lifecycleStatus
+            : 'generated',
         exportMode: 'draft',
         isFinalized: false,
       });
@@ -114,12 +157,62 @@ export const PreviewStep: React.FC = () => {
         action: 'EXPORT_DRAFT_PDF',
         entityType: 'certificate',
         entityId: state.certificateId,
-        summary: `Exported DRAFT ${state.certificateType} PDF without requiring UDIN (${currencySymbol}${formatFC(state.summary.totalAssetsFC)} ${currencyCode})`,
+        summary: `Generated DRAFT ${state.certificateType} PDF v${state.currentVersionNo} (${currencySymbol}${formatFC(state.summary.totalAssetsFC)} ${currencyCode})`,
       });
     } catch (err) {
       setPdfError(
         err instanceof Error ? err.message : 'Draft PDF generation failed.'
       );
+    } finally {
+      setPdfDownloading(null);
+    }
+  };
+
+  const handleRegeneratePdf = async () => {
+    setPdfError(null);
+    setFinalNotice(null);
+    if (state.blockingErrorCount > 0 || state.summary.totalAssetsINR <= 0) {
+      setPdfError('Resolve blocking calculation/validation issues before regenerating the PDF.');
+      return;
+    }
+    if (openIssuesCount > 0) {
+      setPdfError(`${openIssuesCount} open correction issue(s) remain. Resolve them in Correction Mode or export a draft.`);
+      return;
+    }
+
+    setPdfDownloading('regenerate');
+    try {
+      const canExportFinal =
+        finalEligibility.allowed &&
+        state.reviewDecision.status === 'approved' &&
+        Boolean(udinValidation.normalized);
+      if (canExportFinal && udinValidation.normalized) {
+        const res = await finalizeActiveCertificate(udinValidation.normalized);
+        markAsGenerated('final', res.udin, res.finalizedAt);
+        await downloadCertificatePdf({
+          ...renderContext,
+          lifecycleStatus: 'exported',
+          exportMode: 'final',
+          isFinalized: true,
+          finalizedAt: res.finalizedAt,
+          caDetails: { ...state.caDetails, udin: res.udin },
+        });
+        setFinalNotice(`Regenerated final PDF for v${state.currentVersionNo} with syntax-validated UDIN ${res.udin}.`);
+      } else {
+        markAsGenerated('draft');
+        await downloadCertificatePdf({
+          ...renderContext,
+          lifecycleStatus: state.lifecycleStatus === 'approved' ? 'approved' : 'generated',
+          exportMode: 'draft',
+          isFinalized: false,
+        });
+        saveActiveCertificateToWorkspace();
+        setFinalNotice(
+          `Regenerated updated draft PDF (v${state.currentVersionNo}). Status remains "${CERTIFICATE_STATUS_LABELS[state.lifecycleStatus === 'approved' ? 'approved' : 'generated']}" until explicitly CA-approved.`
+        );
+      }
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'PDF regeneration failed.');
     } finally {
       setPdfDownloading(null);
     }
@@ -168,17 +261,23 @@ export const PreviewStep: React.FC = () => {
     <div className="p-6 sm:p-8 space-y-6">
       <div className="no-print border-b border-[#E5E5EA] pb-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1.5">
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
             <Badge
               variant={
                 state.lifecycleStatus === 'approved' ||
-                state.lifecycleStatus === 'generated'
+                state.lifecycleStatus === 'exported'
                   ? 'emerald'
-                  : 'amber'
+                  : state.lifecycleStatus === 'correction_required'
+                    ? 'destructive'
+                    : 'amber'
               }
             >
               Status: {CERTIFICATE_STATUS_LABELS[state.lifecycleStatus]}
             </Badge>
+            <Badge variant="outline">v{state.currentVersionNo}</Badge>
+            {openIssuesCount > 0 && (
+              <Badge variant="destructive">{openIssuesCount} Open Issue(s)</Badge>
+            )}
             {state.isDemoProfile && (
               <Badge variant="destructive">DEMO — FICTIONAL DATA</Badge>
             )}
@@ -187,7 +286,7 @@ export const PreviewStep: React.FC = () => {
             Executive Financial Summary &amp; Certificate Preview
           </h2>
           <p className="text-xs sm:text-sm text-[#6E6E73] mt-1">
-            Review consolidated figures, reconciliation warnings, and export A4 vector PDF or print draft.
+            Review consolidated figures, request or apply corrections, inspect version history, and export A4 vector PDF.
           </p>
         </div>
 
@@ -195,6 +294,55 @@ export const PreviewStep: React.FC = () => {
           <Button type="button" variant="outline" size="sm" onClick={handleSaveSnapshot}>
             <BookmarkCheck className="w-4 h-4" />
             {savedNotice ? 'Saved to Workspace' : 'Save Draft Snapshot'}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setHistoryOpen(false);
+              setCorrectionModeOpen(!state.correctionModeOpen);
+            }}
+          >
+            <Edit3 className="w-4 h-4" />
+            {state.correctionModeOpen ? 'Hide Correction Mode' : 'Edit Certificate'}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setHistoryOpen(false);
+              requestCorrection(
+                'Correction requested from certificate preview',
+                state.caDetails.caName || 'Reviewer'
+              );
+            }}
+          >
+            <AlertTriangle className="w-4 h-4" />
+            Request Correction
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setCorrectionModeOpen(false);
+              setHistoryOpen((v) => !v);
+            }}
+          >
+            <History className="w-4 h-4" />
+            View Change History ({state.versionHistory.length})
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={pdfDownloading !== null}
+            onClick={handleRegeneratePdf}
+          >
+            <RefreshCw className="w-4 h-4" />
+            {pdfDownloading === 'regenerate' ? 'Regenerating...' : 'Regenerate PDF'}
           </Button>
           <Button
             type="button"
@@ -206,13 +354,31 @@ export const PreviewStep: React.FC = () => {
             }}
           >
             <ClipboardCheck className="w-4 h-4" />
-            Open CA Review &amp; Approval
+            Review Certificate
           </Button>
         </div>
       </div>
 
+      {state.correctionModeOpen && (
+        <div className="no-print">
+          <CorrectionWorkspace
+            onClose={() => setCorrectionModeOpen(false)}
+            onSavedVersion={() => {
+              setCorrectionModeOpen(false);
+              setHistoryOpen(true);
+            }}
+          />
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="no-print">
+          <VersionHistoryPanel onClose={() => setHistoryOpen(false)} />
+        </div>
+      )}
+
       {/* Summary & Warnings (Screen Only, Printable sheet below contains complete tables) */}
-      <div className="no-print space-y-5">
+      <div id="financial-summary-section" className="no-print space-y-5">
         {/* Sources of Funds Summary Table */}
         <div className="border border-[#E5E5EA] rounded-[16px] overflow-hidden bg-white">
           <div className="bg-[#F5F5F7] px-5 py-3 border-b border-[#E5E5EA] font-semibold text-xs uppercase tracking-wider text-[#6E6E73]">
@@ -264,6 +430,57 @@ export const PreviewStep: React.FC = () => {
           <div className="text-base font-semibold text-[#1D1D1F] font-serif italic mt-1">
             &ldquo;{state.totalAssetsWords}&rdquo;
           </div>
+        </div>
+
+        {/* Certificate Statutory Notes Editor (#certificate-notes) */}
+        <div
+          id="certificate-notes"
+          className={`p-4 rounded-[14px] border bg-white space-y-2.5 ${
+            state.activeCorrectionFocus?.section === 'certificate_notes'
+              ? 'border-[#0071E3] ring-2 ring-[#0071E3]/20'
+              : 'border-[#E5E5EA]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-[#1D1D1F]">
+                Statutory Certificate Notes
+              </div>
+              <div className="text-[11px] text-[#6E6E73]">
+                Preserves [ADAPTATION - PENDING CA APPROVAL per UNRES-NOTE-001] until explicitly reviewed by a CA.
+              </div>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={handleOpenNotesEditor}>
+              <Edit3 className="w-3.5 h-3.5" />
+              {notesEditorOpen ? 'Close Notes Editor' : 'Edit Certificate Notes'}
+            </Button>
+          </div>
+          {notesEditorOpen && (
+            <div className="space-y-2 pt-1">
+              <textarea
+                rows={4}
+                value={notesDraft}
+                onChange={(e) => setNotesDraft(e.target.value)}
+                className="w-full rounded-lg border border-[#E5E5EA] p-2.5 text-xs text-[#1D1D1F] focus:border-[#0071E3] focus:outline-none"
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="default" onClick={handleSaveCustomNotes}>
+                  Apply Notes Update
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    updateCustomNotes(undefined);
+                    setNotesEditorOpen(false);
+                  }}
+                >
+                  Reset to Default Statutory Notes
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Reconciliation Warnings */}

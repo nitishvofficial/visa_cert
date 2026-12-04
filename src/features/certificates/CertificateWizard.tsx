@@ -1,7 +1,8 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, ArrowRight, RotateCcw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, RotateCcw } from 'lucide-react';
 import { useWizard } from '../../state/wizard-context.tsx';
 import { WIZARD_STEP_SEQUENCE, WIZARD_STEP_TITLES } from '../../state/types.ts';
+import { CORRECTION_SECTION_META } from '../../domain/rules/correction-diff.ts';
 import { Stepper } from '../../components/ui/stepper.tsx';
 import { Button } from '../../components/ui/button.tsx';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog.tsx';
@@ -33,6 +34,8 @@ export const CertificateWizard: React.FC = () => {
     goToPreviousStep,
     goToStep,
     resetDraft,
+    setCorrectionModeOpen,
+    clearCorrectionFocus,
   } = useWizard();
 
   const { activeStep, storageStatus, storageWarning } = state;
@@ -60,6 +63,46 @@ export const CertificateWizard: React.FC = () => {
 
   return (
     <div ref={containerRef} className="flex flex-col space-y-4">
+      {state.activeCorrectionFocus && (
+        <div className="no-print p-3.5 rounded-[14px] border border-[#0071E3]/30 bg-[#0071E3]/[0.08] text-xs text-[#1D1D1F] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-[#0071E3] shrink-0" />
+            <span>
+              <strong>Correction Mode Active:</strong> Editing{' '}
+              <strong>
+                {CORRECTION_SECTION_META[state.activeCorrectionFocus.section]?.label ||
+                  state.activeCorrectionFocus.section}
+              </strong>
+              {state.activeCorrectionFocus.fieldHint
+                ? ` (${state.activeCorrectionFocus.fieldHint})`
+                : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              onClick={() => {
+                clearCorrectionFocus();
+                setCorrectionModeOpen(true);
+                goToStep('preview');
+              }}
+            >
+              Return to Correction Summary
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={clearCorrectionFocus}
+            >
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      )}
+
       {storageStatus !== 'available' && storageWarning && (
         <div
           role="alert"

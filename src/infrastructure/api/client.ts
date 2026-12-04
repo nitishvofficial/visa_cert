@@ -4,7 +4,17 @@
  * or Supabase Bearer tokens. Never stores AWS credentials, service-role keys, or passwords in React.
  */
 
-import type { AuditEvent, EvidenceRecord, EvidenceStatus } from '../../domain/types.ts';
+import type {
+  AuditEvent,
+  CertificateCorrectionIssue,
+  CertificateVersionRecord,
+  CorrectionIssueSeverity,
+  CorrectionIssueStatus,
+  CorrectionSectionKey,
+  EvidenceRecord,
+  EvidenceStatus,
+  FieldChangeEntry,
+} from '../../domain/types.ts';
 import type { CADetailsInput } from '../../domain/validation/schemas.ts';
 import type { CertificateRecord, ClientProfile } from '../storage/workspace-store.ts';
 
@@ -208,6 +218,114 @@ export const workspaceApi = {
       method: 'POST',
       body: JSON.stringify({ udin }),
     }),
+  listVersions: (certificateId: string) =>
+    apiRequest<{
+      certificateId: string;
+      currentVersion: number;
+      versions: CertificateVersionRecord[];
+    }>(`/api/certificates/${encodeURIComponent(certificateId)}/versions`),
+  getVersion: (certificateId: string, versionNo: number) =>
+    apiRequest<{ version: CertificateVersionRecord }>(
+      `/api/certificates/${encodeURIComponent(certificateId)}/versions/${versionNo}`
+    ),
+  compareVersions: (certificateId: string, fromVersion: number, toVersion: number) =>
+    apiRequest<{
+      certificateId: string;
+      fromVersion: CertificateVersionRecord;
+      toVersion: CertificateVersionRecord;
+      changedFields: FieldChangeEntry[];
+    }>(
+      `/api/certificates/${encodeURIComponent(certificateId)}/versions/compare?from_version=${fromVersion}&to_version=${toVersion}`
+    ),
+  listIssues: (certificateId: string) =>
+    apiRequest<{ issues: CertificateCorrectionIssue[] }>(
+      `/api/certificates/${encodeURIComponent(certificateId)}/issues`
+    ),
+  createIssue: (
+    certificateId: string,
+    payload: {
+      title: string;
+      description: string;
+      affectedSection: CorrectionSectionKey;
+      severity: CorrectionIssueSeverity;
+      status?: CorrectionIssueStatus;
+      fieldHint?: string;
+    }
+  ) =>
+    apiRequest<{ issue: CertificateCorrectionIssue; certificateStatus: string }>(
+      `/api/certificates/${encodeURIComponent(certificateId)}/issues`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  updateIssue: (
+    certificateId: string,
+    issueId: string,
+    payload: Partial<{
+      title: string;
+      description: string;
+      affectedSection: CorrectionSectionKey;
+      severity: CorrectionIssueSeverity;
+      status: CorrectionIssueStatus;
+      fieldHint: string;
+    }>
+  ) =>
+    apiRequest<{ issue: CertificateCorrectionIssue }>(
+      `/api/certificates/${encodeURIComponent(certificateId)}/issues/${encodeURIComponent(issueId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    ),
+  requestCorrection: (
+    certificateId: string,
+    payload: {
+      reason: string;
+      issue?: {
+        title: string;
+        description: string;
+        affectedSection: CorrectionSectionKey;
+        severity: CorrectionIssueSeverity;
+        fieldHint?: string;
+      };
+    }
+  ) =>
+    apiRequest<{
+      certificate: CertificateRecord;
+      issue: CertificateCorrectionIssue | null;
+    }>(`/api/certificates/${encodeURIComponent(certificateId)}/corrections/request`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  saveCorrection: (
+    certificateId: string,
+    payload: {
+      title: string;
+      certificateType: 'student_visa' | 'tourist_visa';
+      currencyCode: string;
+      currencySymbol: string;
+      correctionReason: string;
+      snapshot: unknown;
+      resolvedIssueIds?: string[];
+    }
+  ) =>
+    apiRequest<{
+      certificate: CertificateRecord;
+      version: CertificateVersionRecord;
+      changedFields: FieldChangeEntry[];
+      approvalInvalidated: boolean;
+    }>(`/api/certificates/${encodeURIComponent(certificateId)}/corrections/save`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  approveCertificate: (
+    certificateId: string,
+    payload: {
+      reviewedBy: string;
+      notes: string;
+      checklistConfirmed: boolean;
+      statutoryWordingConfirmed: boolean;
+    }
+  ) =>
+    apiRequest<{ certificate: CertificateRecord }>(
+      `/api/certificates/${encodeURIComponent(certificateId)}/approve`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
   getReferenceRate: (currencyCode: string) =>
     apiRequest<{
       currencyCode: string;

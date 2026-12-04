@@ -21,6 +21,7 @@ from app.db.models import (
     AuditEventRecord,
     CAProfile,
     Certificate,
+    CertificateCorrectionIssue,
     CertificateSnapshot,
     Client,
     DocumentRecord,
@@ -34,7 +35,15 @@ class CertificateUpsertRequest(BaseModel):
     clientId: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=1, max_length=250)
     certificateType: Literal["student_visa", "tourist_visa"]
-    status: Literal["draft", "data_complete", "pending_ca_review", "approved", "generated"]
+    status: Literal[
+        "draft",
+        "data_complete",
+        "generated",
+        "correction_required",
+        "pending_ca_review",
+        "approved",
+        "exported",
+    ]
     totalAssetsINR: float = Field(ge=0)
     totalAssetsFC: float = Field(ge=0)
     currencyCode: str = Field(min_length=3, max_length=6)
@@ -44,6 +53,194 @@ class CertificateUpsertRequest(BaseModel):
 
 class CertificateFinalizeRequest(BaseModel):
     udin: str | None = None
+
+
+class CorrectionIssueCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+    affectedSection: str = Field(default="applicant_details", max_length=64)
+    severity: Literal["low", "medium", "high", "critical"] = "medium"
+    status: Literal["open", "in_progress", "resolved", "dismissed"] = "open"
+    fieldHint: str = Field(default="", max_length=120)
+
+
+class CorrectionIssueUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    affectedSection: str | None = Field(default=None, max_length=64)
+    severity: Literal["low", "medium", "high", "critical"] | None = None
+    status: Literal["open", "in_progress", "resolved", "dismissed"] | None = None
+    fieldHint: str | None = Field(default=None, max_length=120)
+
+
+class RequestCorrectionPayload(BaseModel):
+    reason: str = Field(default="", max_length=500)
+    issue: CorrectionIssueCreateRequest | None = None
+
+
+class SaveCorrectionRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=250)
+    certificateType: Literal["student_visa", "tourist_visa"]
+    currencyCode: str = Field(min_length=3, max_length=6)
+    currencySymbol: str = Field(max_length=8)
+    correctionReason: str = Field(min_length=1, max_length=500)
+    snapshot: dict[str, Any]
+    resolvedIssueIds: list[str] = Field(default_factory=list)
+
+
+class ApproveCertificateRequest(BaseModel):
+    reviewedBy: str = Field(min_length=1, max_length=150)
+    notes: str = Field(default="", max_length=2000)
+    checklistConfirmed: bool = True
+    statutoryWordingConfirmed: bool = True
+
+
+def serialize_issue(issue: CertificateCorrectionIssue) -> dict[str, Any]:
+    return {
+        "id": str(issue.id),
+        "title": issue.title,
+        "description": issue.description,
+        "affectedSection": issue.affected_section,
+        "severity": issue.severity,
+        "status": issue.status,
+        "fieldHint": issue.field_hint,
+        "createdBy": issue.created_by,
+        "resolvedBy": issue.resolved_by or None,
+        "resolvedAt": issue.resolved_at.isoformat() if issue.resolved_at else None,
+        "createdAt": issue.created_at.isoformat(),
+    }
+
+
+def serialize_version(snap: CertificateSnapshot) -> dict[str, Any]:
+    return {
+        "id": str(snap.id),
+        "versionNo": snap.version_no,
+        "createdAt": snap.created_at.isoformat(),
+        "createdBy": snap.created_by or "Practitioner",
+        "correctionReason": snap.correction_reason or "",
+        "changedFields": snap.changed_fields_json or [],
+        "validationResult": snap.validation_result_json or {"valid": True, "issues": []},
+        "snapshot": snap.snapshot_json,
+    }
+
+
+def compute_snapshot_field_diff(
+    prev_snapshot: dict[str, Any] | None,
+    next_snapshot: dict[str, Any],
+) -> list[dict[str, str]]:
+    """Compute a deterministic field-level diff between two certificate snapshots."""
+    if not prev_snapshot:
+        return []
+
+    changes: list[dict[str, str]] = []
+
+    def _compare(section: str, field: str, label: str, old_val: Any, new_val: Any) -> None:
+        old_s = "" if old_val is None else str(old_val).strip()
+        new_s = "" if new_val is None else str(new_val).strip()
+        if old_s != new_s:
+            changes.append(
+                {
+                    "section": section,
+                    "field": field,
+                    "label": label,
+                    "previousValue": old_s or "—",
+                    "newValue": new_s or "—",
+                }
+            )
+
+    prev_ca = prev_snapshot.get("caDetails") if isinstance(prev_snapshot.get("caDetails"), dict) else {}
+    next_ca = next_snapshot.get("caDetails") if isinstance(next_snapshot.get("caDetails"), dict) else {}
+    for key, lbl in (
+        ("caName", "CA Name"),
+        ("membershipNumber", "Membership Number"),
+        ("firmName", "Firm Name"),
+        ("dateOfReport", "Date of Report"),
+        ("place", "Place"),
+        ("udin", "UDIN"),
+    ):
+        _compare("ca_details", f"caDetails.{key}", lbl, prev_ca.get(key), next_ca.get(key))
+
+    prev_cur = prev_snapshot.get("currencyDetails") if isinstance(prev_snapshot.get("currencyDetails"), dict) else {}
+    next_cur = next_snapshot.get("currencyDetails") if isinstance(next_snapshot.get("currencyDetails"), dict) else {}
+    for key, lbl in (
+        ("proposedCountryOfVisit", "Proposed Country of Visit"),
+        ("currencyCode", "Currency Code"),
+        ("exchangeRateINR", "Exchange Rate (INR)"),
+    ):
+        _compare("currency_fx", f"currencyDetails.{key}", lbl, prev_cur.get(key), next_cur.get(key))
+
+    prev_stu = prev_snapshot.get("studentClientDetails") if isinstance(prev_snapshot.get("studentClientDetails"), dict) else {}
+    next_stu = next_snapshot.get("studentClientDetails") if isinstance(next_snapshot.get("studentClientDetails"), dict) else {}
+    for key, lbl in (
+        ("applicantName", "Student Applicant Name"),
+        ("passportNumber", "Student Passport No."),
+        ("residentialAddress", "Residential Address"),
+    ):
+        _compare("applicant_details", f"studentClientDetails.{key}", lbl, prev_stu.get(key), next_stu.get(key))
+
+    prev_tour = prev_snapshot.get("touristClientDetails") if isinstance(prev_snapshot.get("touristClientDetails"), dict) else {}
+    next_tour = next_snapshot.get("touristClientDetails") if isinstance(next_snapshot.get("touristClientDetails"), dict) else {}
+    _compare("applicant_details", "touristClientDetails.inviterName", "Inviter Name", prev_tour.get("inviterName"), next_tour.get("inviterName"))
+    _compare("applicant_details", "touristClientDetails.permanentAddress", "Permanent Address", prev_tour.get("permanentAddress"), next_tour.get("permanentAddress"))
+    if prev_tour.get("applicants") != next_tour.get("applicants"):
+        prev_apps = prev_tour.get("applicants") if isinstance(prev_tour.get("applicants"), list) else []
+        next_apps = next_tour.get("applicants") if isinstance(next_tour.get("applicants"), list) else []
+        _compare(
+            "applicant_details",
+            "touristClientDetails.applicants",
+            "Tourist Applicants",
+            "; ".join(f"{a.get('fullName', '')} ({a.get('passportNumber', '')})" for a in prev_apps if isinstance(a, dict)),
+            "; ".join(f"{a.get('fullName', '')} ({a.get('passportNumber', '')})" for a in next_apps if isinstance(a, dict)),
+        )
+
+    prev_ann = prev_snapshot.get("annexures") if isinstance(prev_snapshot.get("annexures"), dict) else {}
+    next_ann = next_snapshot.get("annexures") if isinstance(next_snapshot.get("annexures"), dict) else {}
+    annex_map = (
+        ("immovableProperties", "annexure_1", "Annexure I (Properties)"),
+        ("bankBalances", "annexure_2", "Annexure II (Bank Balances)"),
+        ("annualIncomes", "annexure_3", "Annexure III (Annual Income)"),
+        ("educationLoans", "annexure_4", "Annexure IV (Education Loans)"),
+        ("familySavings", "annexure_5", "Annexure V (Family Savings)"),
+    )
+    for key, sec, lbl in annex_map:
+        p_rows = prev_ann.get(key) if isinstance(prev_ann.get(key), list) else []
+        n_rows = next_ann.get(key) if isinstance(next_ann.get(key), list) else []
+        if p_rows != n_rows:
+            p_sum = sum(Decimal(str(r.get("amountINR") or 0)) for r in p_rows if isinstance(r, dict))
+            n_sum = sum(Decimal(str(r.get("amountINR") or 0)) for r in n_rows if isinstance(r, dict))
+            _compare(
+                sec,
+                f"annexures.{key}",
+                lbl,
+                f"{len(p_rows)} row(s), INR {p_sum:,.2f}",
+                f"{len(n_rows)} row(s), INR {n_sum:,.2f}",
+            )
+
+    if prev_snapshot.get("customNotes") != next_snapshot.get("customNotes"):
+        _compare(
+            "certificate_notes",
+            "customNotes",
+            "Certificate Notes",
+            " | ".join(prev_snapshot.get("customNotes") or ["Default Statutory Notes"]),
+            " | ".join(next_snapshot.get("customNotes") or ["Default Statutory Notes"]),
+        )
+
+    return changes
+
+
+def _get_owned_cert(db: Session, user_id: uuid.UUID, cert_id: str) -> Certificate:
+    cert = db.scalar(
+        select(Certificate).where(
+            Certificate.user_id == user_id,
+            Certificate.external_cert_key == cert_id,
+        )
+    )
+    if cert is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Certificate not found or access denied.",
+        )
+    return cert
 
 
 def serialize_certificate(cert: Certificate, client_external_key: str) -> dict[str, Any]:
@@ -281,11 +478,29 @@ def upsert_certificate(
             CertificateSnapshot.certificate_id == cert.id
         )
     ) or 0
+    latest_snap = db.scalar(
+        select(CertificateSnapshot)
+        .where(CertificateSnapshot.certificate_id == cert.id)
+        .order_by(CertificateSnapshot.version_no.desc())
+        .limit(1)
+    )
+    field_diffs = compute_snapshot_field_diff(
+        latest_snap.snapshot_json if latest_snap else None,
+        sanitized_snapshot,
+    )
     db.add(
         CertificateSnapshot(
             certificate_id=cert.id,
             user_id=user.id,
             version_no=int(max_ver) + 1,
+            created_by=user.full_name or user.email,
+            correction_reason="Workspace save" if max_ver > 0 else "Initial certificate draft",
+            changed_fields_json=field_diffs,
+            validation_result_json={
+                "valid": computed["total_assets_inr"] > 0,
+                "totalAssetsINR": float(computed["total_assets_inr"]),
+                "totalAssetsFC": float(computed["total_assets_fc"]),
+            },
             snapshot_json=sanitized_snapshot,
         )
     )
@@ -329,10 +544,23 @@ def finalize_certificate_export(
     review_decision = snapshot.get("reviewDecision") if isinstance(snapshot.get("reviewDecision"), dict) else {}
     review_status = str(review_decision.get("status") or "").strip().lower()
 
-    if cert.status not in ("approved", "generated") and review_status != "approved":
+    if cert.status not in ("approved", "generated", "exported") and review_status != "approved":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Certificate must be explicitly CA-approved before final export.",
+        )
+
+    open_issues_count = db.scalar(
+        select(func.count(CertificateCorrectionIssue.id)).where(
+            CertificateCorrectionIssue.user_id == user.id,
+            CertificateCorrectionIssue.certificate_id == cert.id,
+            CertificateCorrectionIssue.status.in_(("open", "in_progress")),
+        )
+    ) or 0
+    if open_issues_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{open_issues_count} open correction issue(s) must be resolved before final export.",
         )
 
     if cert.total_assets_inr <= 0:
@@ -360,7 +588,7 @@ def finalize_certificate_export(
     snapshot["finalizedAt"] = finalized_at
     snapshot["hasBeenGenerated"] = True
 
-    cert.status = "generated"
+    cert.status = "exported"
     cert.snapshot_json = snapshot
 
     max_ver = db.scalar(
@@ -373,6 +601,10 @@ def finalize_certificate_export(
             certificate_id=cert.id,
             user_id=user.id,
             version_no=int(max_ver) + 1,
+            created_by=user.full_name or user.email,
+            correction_reason="Final PDF export",
+            changed_fields_json=[],
+            validation_result_json={"valid": True, "exported": True},
             snapshot_json=snapshot,
         )
     )
@@ -424,16 +656,449 @@ def list_certificate_snapshots(
     ).all()
     return {
         "certificateId": cert.external_cert_key,
-        "snapshots": [
-            {
-                "id": str(s.id),
-                "versionNo": s.version_no,
-                "createdAt": s.created_at.isoformat(),
-                "snapshot": s.snapshot_json,
-            }
-            for s in rows
-        ],
+        "snapshots": [serialize_version(s) for s in rows],
     }
+
+
+@router.get("/api/certificates/{cert_id}/versions")
+def list_certificate_versions(
+    cert_id: str,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    rows = db.scalars(
+        select(CertificateSnapshot)
+        .where(
+            CertificateSnapshot.user_id == user.id,
+            CertificateSnapshot.certificate_id == cert.id,
+        )
+        .order_by(CertificateSnapshot.version_no.desc())
+    ).all()
+    return {
+        "certificateId": cert.external_cert_key,
+        "currentVersion": rows[0].version_no if rows else 1,
+        "versions": [serialize_version(s) for s in rows],
+    }
+
+
+@router.get("/api/certificates/{cert_id}/versions/compare")
+def compare_certificate_versions(
+    cert_id: str,
+    from_version: int,
+    to_version: int,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    snap_from = db.scalar(
+        select(CertificateSnapshot).where(
+            CertificateSnapshot.user_id == user.id,
+            CertificateSnapshot.certificate_id == cert.id,
+            CertificateSnapshot.version_no == from_version,
+        )
+    )
+    snap_to = db.scalar(
+        select(CertificateSnapshot).where(
+            CertificateSnapshot.user_id == user.id,
+            CertificateSnapshot.certificate_id == cert.id,
+            CertificateSnapshot.version_no == to_version,
+        )
+    )
+    if snap_from is None or snap_to is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="One or both requested certificate versions were not found.",
+        )
+    diff = compute_snapshot_field_diff(snap_from.snapshot_json, snap_to.snapshot_json)
+    return {
+        "certificateId": cert.external_cert_key,
+        "fromVersion": serialize_version(snap_from),
+        "toVersion": serialize_version(snap_to),
+        "changedFields": diff,
+    }
+
+
+@router.get("/api/certificates/{cert_id}/versions/{version_no}")
+def get_certificate_version(
+    cert_id: str,
+    version_no: int,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    snap = db.scalar(
+        select(CertificateSnapshot).where(
+            CertificateSnapshot.user_id == user.id,
+            CertificateSnapshot.certificate_id == cert.id,
+            CertificateSnapshot.version_no == version_no,
+        )
+    )
+    if snap is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Certificate version not found.")
+    return {"version": serialize_version(snap)}
+
+
+@router.get("/api/certificates/{cert_id}/issues")
+def list_correction_issues(
+    cert_id: str,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    rows = db.scalars(
+        select(CertificateCorrectionIssue)
+        .where(
+            CertificateCorrectionIssue.user_id == user.id,
+            CertificateCorrectionIssue.certificate_id == cert.id,
+        )
+        .order_by(CertificateCorrectionIssue.created_at.desc())
+    ).all()
+    return {"issues": [serialize_issue(i) for i in rows]}
+
+
+@router.post("/api/certificates/{cert_id}/issues", status_code=status.HTTP_201_CREATED)
+def create_correction_issue(
+    cert_id: str,
+    body: CorrectionIssueCreateRequest,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    issue = CertificateCorrectionIssue(
+        certificate_id=cert.id,
+        user_id=user.id,
+        title=body.title.strip(),
+        description=body.description.strip(),
+        affected_section=body.affectedSection.strip(),
+        severity=body.severity,
+        status=body.status,
+        field_hint=body.fieldHint.strip(),
+        created_by=user.full_name or user.email,
+    )
+    db.add(issue)
+    if body.status in ("open", "in_progress") and cert.status in ("approved", "generated", "exported", "data_complete"):
+        cert.status = "correction_required"
+        snap = dict(cert.snapshot_json or {})
+        snap["isFinalized"] = False
+        review = dict(snap.get("reviewDecision") or {}) if isinstance(snap.get("reviewDecision"), dict) else {}
+        if review.get("status") == "approved":
+            review["status"] = "correction_requested"
+            review["checklistConfirmed"] = False
+        snap["reviewDecision"] = review
+        cert.snapshot_json = snap
+
+    db.add(
+        AuditEventRecord(
+            user_id=user.id,
+            actor=user.full_name or user.email,
+            action="ADD_CORRECTION_ISSUE",
+            entity_type="review",
+            entity_id=cert_id,
+            summary=f"Logged correction issue ({body.severity}): {body.title.strip()}",
+        )
+    )
+    db.commit()
+    db.refresh(issue)
+    return {"issue": serialize_issue(issue), "certificateStatus": cert.status}
+
+
+@router.patch("/api/certificates/{cert_id}/issues/{issue_id}")
+def update_correction_issue(
+    cert_id: str,
+    issue_id: str,
+    body: CorrectionIssueUpdateRequest,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    try:
+        issue_uuid = uuid.UUID(issue_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found.") from exc
+
+    issue = db.scalar(
+        select(CertificateCorrectionIssue).where(
+            CertificateCorrectionIssue.id == issue_uuid,
+            CertificateCorrectionIssue.certificate_id == cert.id,
+            CertificateCorrectionIssue.user_id == user.id,
+        )
+    )
+    if issue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Issue not found or access denied.")
+
+    if body.title is not None:
+        issue.title = body.title.strip()
+    if body.description is not None:
+        issue.description = body.description.strip()
+    if body.affectedSection is not None:
+        issue.affected_section = body.affectedSection.strip()
+    if body.severity is not None:
+        issue.severity = body.severity
+    if body.fieldHint is not None:
+        issue.field_hint = body.fieldHint.strip()
+    if body.status is not None:
+        issue.status = body.status
+        if body.status in ("resolved", "dismissed"):
+            issue.resolved_by = user.full_name or user.email
+            issue.resolved_at = datetime.now(timezone.utc)
+        else:
+            issue.resolved_by = ""
+            issue.resolved_at = None
+
+    db.commit()
+    db.refresh(issue)
+    return {"issue": serialize_issue(issue)}
+
+
+@router.post("/api/certificates/{cert_id}/corrections/request")
+def request_certificate_correction(
+    cert_id: str,
+    body: RequestCorrectionPayload | None = None,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    reason = (body.reason if body else "").strip() or "Correction requested during certificate review"
+
+    snapshot = dict(cert.snapshot_json or {})
+    review = dict(snapshot.get("reviewDecision") or {}) if isinstance(snapshot.get("reviewDecision"), dict) else {}
+    review["status"] = "correction_requested"
+    review["checklistConfirmed"] = False
+    review["notes"] = reason
+    snapshot["reviewDecision"] = review
+    snapshot["isFinalized"] = False
+    snapshot["exportMode"] = "draft"
+
+    cert.status = "correction_required"
+    cert.snapshot_json = snapshot
+
+    created_issue = None
+    if body and body.issue:
+        created_issue = CertificateCorrectionIssue(
+            certificate_id=cert.id,
+            user_id=user.id,
+            title=body.issue.title.strip(),
+            description=body.issue.description.strip(),
+            affected_section=body.issue.affectedSection.strip(),
+            severity=body.issue.severity,
+            status="open",
+            field_hint=body.issue.fieldHint.strip(),
+            created_by=user.full_name or user.email,
+        )
+        db.add(created_issue)
+
+    db.add(
+        AuditEventRecord(
+            user_id=user.id,
+            actor=user.full_name or user.email,
+            action="REQUEST_CORRECTION",
+            entity_type="review",
+            entity_id=cert_id,
+            summary=f"Correction requested: {reason}",
+        )
+    )
+    db.commit()
+    db.refresh(cert)
+    if created_issue is not None:
+        db.refresh(created_issue)
+
+    client = db.get(Client, cert.client_id)
+    client_ext = client.external_client_key if client else str(cert.client_id)
+    return {
+        "certificate": serialize_certificate(cert, client_ext),
+        "issue": serialize_issue(created_issue) if created_issue else None,
+    }
+
+
+@router.post("/api/certificates/{cert_id}/corrections/save")
+def save_certificate_correction(
+    cert_id: str,
+    body: SaveCorrectionRequest,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Transactionally save certificate corrections, recompute Decimal totals, invalidate prior approval on material edits, and create a new immutable version."""
+    cert = _get_owned_cert(db, user.id, cert_id)
+    prev_snapshot = dict(cert.snapshot_json or {})
+
+    client = db.get(Client, cert.client_id)
+    client_ext = client.external_client_key if client else str(cert.client_id)
+
+    sanitized_snapshot = {
+        **body.snapshot,
+        "isDemoProfile": False,
+        "certificateId": cert_id,
+        "clientId": client_ext,
+        "isFinalized": False,
+        "exportMode": "draft",
+        "finalizedAt": None,
+    }
+
+    diff_entries = compute_snapshot_field_diff(prev_snapshot, sanitized_snapshot)
+    material_sections = {
+        "applicant_details",
+        "annexure_1",
+        "annexure_2",
+        "annexure_3",
+        "annexure_4",
+        "annexure_5",
+        "currency_fx",
+        "certificate_notes",
+        "ca_details",
+    }
+    has_material_change = any(c["section"] in material_sections for c in diff_entries)
+
+    review = dict(sanitized_snapshot.get("reviewDecision") or {}) if isinstance(sanitized_snapshot.get("reviewDecision"), dict) else {}
+    if has_material_change and review.get("status") == "approved":
+        review["status"] = "pending"
+        review["checklistConfirmed"] = False
+    sanitized_snapshot["reviewDecision"] = review
+
+    # Resolve any explicitly marked issues inside the same transaction
+    for raw_issue_id in body.resolvedIssueIds:
+        try:
+            issue_uuid = uuid.UUID(raw_issue_id)
+        except ValueError:
+            continue
+        issue = db.scalar(
+            select(CertificateCorrectionIssue).where(
+                CertificateCorrectionIssue.id == issue_uuid,
+                CertificateCorrectionIssue.certificate_id == cert.id,
+                CertificateCorrectionIssue.user_id == user.id,
+            )
+        )
+        if issue is not None:
+            issue.status = "resolved"
+            issue.resolved_by = user.full_name or user.email
+            issue.resolved_at = datetime.now(timezone.utc)
+
+    db.flush()
+    open_issues_count = db.scalar(
+        select(func.count(CertificateCorrectionIssue.id)).where(
+            CertificateCorrectionIssue.user_id == user.id,
+            CertificateCorrectionIssue.certificate_id == cert.id,
+            CertificateCorrectionIssue.status.in_(("open", "in_progress")),
+        )
+    ) or 0
+
+    next_status = "correction_required" if open_issues_count > 0 else "pending_ca_review"
+
+    cert.title = body.title.strip()
+    cert.certificate_type = body.certificateType
+    cert.currency_code = body.currencyCode.upper()
+    cert.currency_symbol = body.currencySymbol
+    cert.status = next_status
+    cert.snapshot_json = sanitized_snapshot
+
+    computed = sync_normalized_annexures_from_snapshot(db, user.id, cert, sanitized_snapshot)
+    validation_issues: list[str] = []
+    if computed["total_assets_inr"] <= 0:
+        validation_issues.append("Confirmed Net Worth must be greater than zero.")
+
+    max_ver = db.scalar(
+        select(func.coalesce(func.max(CertificateSnapshot.version_no), 0)).where(
+            CertificateSnapshot.certificate_id == cert.id
+        )
+    ) or 0
+    next_ver_no = int(max_ver) + 1
+    new_version = CertificateSnapshot(
+        certificate_id=cert.id,
+        user_id=user.id,
+        version_no=next_ver_no,
+        created_by=user.full_name or user.email,
+        correction_reason=body.correctionReason.strip(),
+        changed_fields_json=diff_entries,
+        validation_result_json={
+            "valid": len(validation_issues) == 0,
+            "issues": validation_issues,
+            "totalAssetsINR": float(computed["total_assets_inr"]),
+            "totalAssetsFC": float(computed["total_assets_fc"]),
+        },
+        snapshot_json=sanitized_snapshot,
+    )
+    db.add(new_version)
+    db.add(
+        AuditEventRecord(
+            user_id=user.id,
+            actor=user.full_name or user.email,
+            action="SAVE_CORRECTION_VERSION",
+            entity_type="certificate",
+            entity_id=cert_id,
+            summary=f"Saved correction v{next_ver_no}: {body.correctionReason.strip()} ({len(diff_entries)} field change(s))",
+        )
+    )
+    db.commit()
+    db.refresh(cert)
+    db.refresh(new_version)
+
+    return {
+        "certificate": serialize_certificate(cert, client_ext),
+        "version": serialize_version(new_version),
+        "changedFields": diff_entries,
+        "approvalInvalidated": has_material_change,
+    }
+
+
+@router.post("/api/certificates/{cert_id}/approve")
+def approve_certificate(
+    cert_id: str,
+    body: ApproveCertificateRequest,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cert = _get_owned_cert(db, user.id, cert_id)
+    if cert.total_assets_inr <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot approve certificate with zero confirmed net worth.",
+        )
+    if not body.checklistConfirmed or not body.statutoryWordingConfirmed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CA checklist and statutory wording confirmation are required before approval.",
+        )
+
+    open_issues_count = db.scalar(
+        select(func.count(CertificateCorrectionIssue.id)).where(
+            CertificateCorrectionIssue.user_id == user.id,
+            CertificateCorrectionIssue.certificate_id == cert.id,
+            CertificateCorrectionIssue.status.in_(("open", "in_progress")),
+        )
+    ) or 0
+    if open_issues_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Resolve all {open_issues_count} open correction issue(s) before approving.",
+        )
+
+    snapshot = dict(cert.snapshot_json or {})
+    snapshot["reviewDecision"] = {
+        "status": "approved",
+        "reviewedBy": body.reviewedBy.strip(),
+        "reviewedAt": datetime.now(timezone.utc).isoformat(),
+        "notes": body.notes.strip(),
+        "checklistConfirmed": True,
+        "statutoryWordingConfirmed": True,
+    }
+    cert.status = "approved"
+    cert.snapshot_json = snapshot
+
+    db.add(
+        AuditEventRecord(
+            user_id=user.id,
+            actor=body.reviewedBy.strip(),
+            action="CA_APPROVE",
+            entity_type="review",
+            entity_id=cert_id,
+            summary=f"Explicitly approved {cert.certificate_type} certificate",
+        )
+    )
+    db.commit()
+    db.refresh(cert)
+    client = db.get(Client, cert.client_id)
+    client_ext = client.external_client_key if client else str(cert.client_id)
+    return {"certificate": serialize_certificate(cert, client_ext)}
 
 
 @router.delete("/api/certificates/{cert_id}")

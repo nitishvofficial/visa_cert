@@ -209,7 +209,7 @@ def test_alembic_script_revision_tree_loads_cleanly():
     cfg.set_main_option("script_location", str(ini_path.parent / "alembic"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["20261201_0002"]
+    assert heads == ["20261204_0003"]
 
 
 def test_supabase_transaction_pooler_url_and_migration_url_detection():
@@ -700,13 +700,13 @@ def test_udin_mandatory_and_icai_format_at_final_export():
     fin_body = fin_ok.json()
     assert fin_body["finalized"] is True
     assert fin_body["udin"] == "26123456AAAA123456"
-    assert fin_body["certificate"]["status"] == "generated"
+    assert fin_body["certificate"]["status"] == "exported"
     assert fin_body["certificate"]["snapshot"]["isFinalized"] is True
     assert fin_body["certificate"]["snapshot"]["caDetails"]["udin"] == "26123456AAAA123456"
 
     with TestingSessionLocal() as db:
         cert_row = db.scalar(select(Certificate).where(Certificate.external_cert_key == "cert-udin-1"))
-        assert cert_row is not None and cert_row.status == "generated"
+        assert cert_row is not None and cert_row.status == "exported"
         audit_row = db.scalar(
             select(AuditEventRecord).where(
                 AuditEventRecord.entity_id == "cert-udin-1",

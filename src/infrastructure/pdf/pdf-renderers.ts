@@ -28,7 +28,11 @@ import {
   buildCertificateContent,
   type CertificateRenderContext,
 } from '../../domain/templates/certificate-builders.ts';
-import { formatFC, formatINR } from '../../domain/rules/certificate-rules.ts';
+import {
+  CERTIFICATE_STATUS_LABELS,
+  formatFC,
+  formatINR,
+} from '../../domain/rules/certificate-rules.ts';
 
 function buildBaseCertificatePdfDefinition(
   ctx: CertificateRenderContext
@@ -96,7 +100,7 @@ function buildBaseCertificatePdfDefinition(
     content.push({
       text: p,
       style: 'bodyParagraph',
-      margin: [0, 0, 0, 8],
+      margin: [0, 0, 0, 6],
     });
   });
 
@@ -105,7 +109,7 @@ function buildBaseCertificatePdfDefinition(
     content.push({
       text: 'The passport details of the invitees are as follows:',
       style: 'sectionHeading',
-      margin: [0, 6, 0, 6],
+      margin: [0, 4, 0, 4],
     });
     content.push({
       table: {
@@ -126,7 +130,7 @@ function buildBaseCertificatePdfDefinition(
         ],
       },
       layout: 'lightHorizontalLines',
-      margin: [0, 0, 0, 12],
+      margin: [0, 0, 0, 8],
     });
   }
 
@@ -135,13 +139,13 @@ function buildBaseCertificatePdfDefinition(
     content.push({
       text: built.secondaryHeading,
       style: 'sectionHeading',
-      margin: [0, 6, 0, 6],
+      margin: [0, 4, 0, 4],
     });
     built.secondaryParagraphs.forEach((p) => {
       content.push({
         text: p,
         style: 'bodyParagraph',
-        margin: [0, 0, 0, 8],
+        margin: [0, 0, 0, 6],
       });
     });
   }
@@ -206,13 +210,16 @@ function buildBaseCertificatePdfDefinition(
 
   // Rounding Discrepancy Warning (UNRES-ROUND-001)
   if (summary.roundingDiscrepancy.hasDiscrepancy && summary.roundingDiscrepancy.warningMessage) {
+    const cleanWarn = summary.roundingDiscrepancy.warningMessage.replace(/^⚠️\s*/u, 'WARNING: ');
+    const rowSumLabel = `${sym}${formatFC(summary.roundingDiscrepancy.displayedRowsSumFC)}`;
+    const aggLabel = `${sym}${formatFC(summary.roundingDiscrepancy.convertedAggregateFC)}`;
     content.push({
       table: {
         widths: ['*'],
         body: [
           [
             {
-              text: summary.roundingDiscrepancy.warningMessage.replace(/^⚠️\s*/u, 'WARNING: '),
+              text: `${cleanWarn} (Policy: Aggregate Approach B = ${aggLabel} ${cc}; Row-level sum = ${rowSumLabel} ${cc}; Δ = ${sym}${summary.roundingDiscrepancy.discrepancyDeltaFC.toFixed(2)})`,
               style: 'warningBoxText',
             },
           ],
@@ -225,7 +232,7 @@ function buildBaseCertificatePdfDefinition(
         vLineColor: () => '#d97706',
         fillColor: () => '#fffbeb',
       },
-      margin: [0, 0, 0, 10],
+      margin: [0, 0, 0, 8],
     });
   }
 
@@ -305,43 +312,37 @@ function buildBaseCertificatePdfDefinition(
     });
   }
 
-  // Notes 1–4 & Exchange Rate Metadata (unbreakable so heading never orphans)
-  const notesStack: Content[] = [
-    {
-      text: 'STATUTORY NOTES & EXCHANGE RATE BASIS',
-      style: 'sectionHeading',
-      margin: [0, 8, 0, 5],
-    },
-  ];
+  // Notes 1–4 & Exchange Rate Metadata (flow naturally; only keep heading attached to first note)
+  content.push({
+    text: 'STATUTORY NOTES & EXCHANGE RATE BASIS',
+    style: 'sectionHeading',
+    margin: [0, 6, 0, 4],
+  });
   if (exchangeRateMeta) {
-    notesStack.push({
+    content.push({
       text: `Exchange Rate Basis: 1 ${cc} = INR ${Number(currencyDetails.exchangeRateINR).toFixed(2)} | Effective Date: ${exchangeRateMeta.effectiveDate} | Source: ${exchangeRateMeta.source}${exchangeRateMeta.manualOverrideReason ? ` | Override Reason: ${exchangeRateMeta.manualOverrideReason}` : ''}`,
       style: 'metaNote',
-      margin: [0, 0, 0, 6],
+      margin: [0, 0, 0, 4],
     });
   }
   built.notes.forEach((n) => {
-    notesStack.push({
+    content.push({
       text: n,
       style: 'noteText',
-      margin: [0, 0, 0, 4],
+      margin: [0, 0, 0, 3],
     });
-  });
-  content.push({
-    unbreakable: true,
-    stack: notesStack,
   });
 
   // Signature & Seal Block
   content.push({
     unbreakable: true,
-    margin: [0, 16, 0, 0],
+    margin: [0, 12, 0, 0],
     columns: [
       {
         width: 140,
         table: {
           widths: [110],
-          heights: [68],
+          heights: [62],
           body: [
             [
               {
@@ -365,7 +366,7 @@ function buildBaseCertificatePdfDefinition(
         alignment: 'right',
         stack: [
           { text: `For ${caDetails.firmName || '[Firm Name]'}`, bold: true, fontSize: 10 },
-          { text: 'Chartered Accountants', fontSize: 9, margin: [0, 1, 0, 18] },
+          { text: 'Chartered Accountants', fontSize: 9, margin: [0, 1, 0, 14] },
           { text: `(${caDetails.caName || '[CA Name]'})`, bold: true, fontSize: 10 },
           { text: built.capacityLabel, fontSize: 9 },
           { text: `Membership No: ${caDetails.membershipNumber || 'XXXXXX'}`, fontSize: 9 },
@@ -379,12 +380,12 @@ function buildBaseCertificatePdfDefinition(
     ],
   });
 
-  // Detailed Annexures Page
+  // Detailed Annexures Section (smart pagination: only breaks if not near top of page)
   content.push({
+    id: 'annexuresHeading',
     text: 'DETAILED FINANCIAL ANNEXURES (SUPPORTING SCHEDULES)',
     style: 'docTitle',
-    pageBreak: 'before',
-    margin: [0, 0, 0, 10],
+    margin: [0, 12, 0, 8],
   });
 
   // Annexure I
@@ -564,7 +565,15 @@ function buildBaseCertificatePdfDefinition(
 
   return {
     pageSize: 'A4',
-    pageMargins: [42, 58, 42, 52],
+    pageMargins: [40, 52, 40, 46],
+    pageBreakBefore: (currentNode) => {
+      const nodeId = (currentNode as unknown as { id?: string }).id;
+      if (nodeId === 'annexuresHeading') {
+        const topPos = currentNode.startPosition?.top ?? 0;
+        return topPos > 320;
+      }
+      return false;
+    },
     info: {
       title: `${built.documentTitle} — ${certificateId}`,
       author: caDetails.caName || 'VisaCert Studio',
@@ -583,7 +592,7 @@ function buildBaseCertificatePdfDefinition(
         }
       : undefined,
     header: () => ({
-      margin: [42, 18, 42, 0],
+      margin: [40, 16, 40, 0],
       columns: [
         {
           text: built.prototypeBanner,
@@ -593,16 +602,16 @@ function buildBaseCertificatePdfDefinition(
           width: '*',
         },
         {
-          text: `ID: ${certificateId} | v${version}`,
+          text: `ID: ${certificateId} | ${version} | ${CERTIFICATE_STATUS_LABELS[ctx.lifecycleStatus]}`,
           fontSize: 7,
           alignment: 'right',
           color: '#64748b',
-          width: 115,
+          width: 175,
         },
       ],
     }),
     footer: (currentPage: number, pageCount: number) => ({
-      margin: [42, 8, 42, 0],
+      margin: [40, 8, 40, 0],
       columns: [
         {
           text: built.prototypeFooterNotice,
@@ -622,8 +631,8 @@ function buildBaseCertificatePdfDefinition(
     content,
     defaultStyle: {
       font: 'Roboto',
-      fontSize: 9.5,
-      lineHeight: 1.35,
+      fontSize: 9.25,
+      lineHeight: 1.25,
       color: '#0f172a',
     },
     styles: {
@@ -681,8 +690,8 @@ export async function downloadCertificatePdf(
   ctx: CertificateRenderContext
 ): Promise<void> {
   const [pdfMakeMod, vfsFontsMod] = await Promise.all([
-    import('pdfmake/build/pdfmake'),
-    import('pdfmake/build/vfs_fonts'),
+    import('pdfmake/build/pdfmake.js'),
+    import('pdfmake/build/vfs_fonts.js'),
   ]);
 
   const pdfMake = (pdfMakeMod.default || pdfMakeMod) as unknown as {
@@ -710,4 +719,40 @@ export async function downloadCertificatePdf(
   const stageSuffix = ctx.exportMode === 'final' ? 'FINAL' : 'DRAFT';
   const filename = `VisaCert_${ctx.certificateType}_${safeId}_${stageSuffix}.pdf`;
   pdfMake.createPdf(definition).download(filename);
+}
+
+/**
+ * Renders a PDF buffer (usable in both browser and Node regression tests).
+ */
+export async function generateCertificatePdfBuffer(
+  ctx: CertificateRenderContext
+): Promise<Uint8Array> {
+  const [pdfMakeMod, vfsFontsMod] = await Promise.all([
+    import('pdfmake/build/pdfmake.js'),
+    import('pdfmake/build/vfs_fonts.js'),
+  ]);
+
+  const pdfMake = (pdfMakeMod.default || pdfMakeMod) as unknown as {
+    addVirtualFileSystem?: (vfs: Record<string, string>) => void;
+    vfs?: Record<string, string>;
+    createPdf: (def: TDocumentDefinitions) => {
+      getBuffer: () => Promise<Uint8Array>;
+    };
+  };
+
+  const vfs =
+    (vfsFontsMod as unknown as { default?: Record<string, string>; vfs?: Record<string, string> })
+      .default ||
+    (vfsFontsMod as unknown as { vfs?: Record<string, string> }).vfs ||
+    (vfsFontsMod as unknown as Record<string, string>);
+
+  if (typeof pdfMake.addVirtualFileSystem === 'function') {
+    pdfMake.addVirtualFileSystem(vfs);
+  } else {
+    pdfMake.vfs = vfs;
+  }
+
+  const definition = renderCertificatePdfDefinition(ctx);
+  const buf = await pdfMake.createPdf(definition).getBuffer();
+  return new Uint8Array(buf);
 }

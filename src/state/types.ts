@@ -14,8 +14,11 @@ import type {
 import type {
   FinancialSummaryData,
   BaseAnnexureRow,
+  CertificateCorrectionIssue,
   CertificateLifecycleStatus,
+  CertificateVersionRecord,
   CAReviewDecision,
+  CorrectionSectionKey,
   ExchangeRateMetadata,
   FinancialWarning,
 } from '../domain/types.ts';
@@ -124,6 +127,7 @@ export interface WizardDraftPayload {
   isDemoProfile?: boolean;
   hasBeenGenerated?: boolean;
   isFinalized?: boolean;
+  isExported?: boolean;
   exportMode?: 'draft' | 'final';
   finalizedAt?: string;
   udin?: string;
@@ -135,7 +139,11 @@ export interface WizardDraftPayload {
   studentClientDetails: StudentVisaClientDetailsInput;
   touristClientDetails: TouristVisaClientDetailsInput;
   annexures?: AnnexureData;
+  customNotes?: string[];
   reviewDecision?: CAReviewDecision;
+  correctionIssues?: CertificateCorrectionIssue[];
+  versionHistory?: CertificateVersionRecord[];
+  currentVersionNo?: number;
 }
 
 /**
@@ -147,6 +155,7 @@ export interface WizardState {
   isDemoProfile: boolean;
   hasBeenGenerated: boolean;
   isFinalized: boolean;
+  isExported: boolean;
   finalizedAt?: string;
   lifecycleStatus: CertificateLifecycleStatus;
   activeStep: WizardStep;
@@ -158,6 +167,7 @@ export interface WizardState {
   touristClientDetails: TouristVisaClientDetailsInput;
   clientDetails: ClientDetailsInput;
   annexures: AnnexureData;
+  customNotes?: string[];
   summary: FinancialSummaryData;
   rowConvertedFC: Record<string, number>;
   totalAssetsWords: string;
@@ -165,6 +175,11 @@ export interface WizardState {
   warnings: FinancialWarning[];
   blockingErrorCount: number;
   reviewDecision: CAReviewDecision;
+  correctionIssues: CertificateCorrectionIssue[];
+  versionHistory: CertificateVersionRecord[];
+  currentVersionNo: number;
+  correctionModeOpen: boolean;
+  activeCorrectionFocus: { section: CorrectionSectionKey; fieldHint?: string } | null;
   storageStatus: StorageStatus;
   storageWarning?: string;
   stepErrors: Record<string, string>;

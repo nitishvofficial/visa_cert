@@ -35,7 +35,14 @@ export const ReviewApprovalView: React.FC = () => {
   const [checklistConfirmed, setChecklistConfirmed] = useState(
     state.reviewDecision.checklistConfirmed
   );
+  const [statutoryWordingConfirmed, setStatutoryWordingConfirmed] = useState(
+    Boolean(state.reviewDecision.statutoryWordingConfirmed)
+  );
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+
+  const openIssuesCount = state.correctionIssues.filter(
+    (i) => i.status === 'open' || i.status === 'in_progress'
+  ).length;
 
   const eligibility = evaluateApprovalEligibility({
     certificateType: state.certificateType,
@@ -88,7 +95,13 @@ export const ReviewApprovalView: React.FC = () => {
   };
 
   const handleApprove = () => {
-    if (!eligibility.canApprove || !checklistConfirmed || !reviewerName.trim()) {
+    if (
+      !eligibility.canApprove ||
+      !checklistConfirmed ||
+      !statutoryWordingConfirmed ||
+      openIssuesCount > 0 ||
+      !reviewerName.trim()
+    ) {
       return;
     }
     submitCAReviewDecision({
@@ -97,6 +110,7 @@ export const ReviewApprovalView: React.FC = () => {
       reviewedAt: new Date().toISOString(),
       notes,
       checklistConfirmed: true,
+      statutoryWordingConfirmed: true,
     });
     saveActiveCertificateToWorkspace(reviewerName.trim());
     recordAuditEvent({
@@ -312,6 +326,24 @@ export const ReviewApprovalView: React.FC = () => {
               </span>
             </label>
 
+            <label className="flex items-start gap-2.5 p-3.5 rounded-[12px] bg-[#FFF6E5] border border-[#F2DCB1] text-xs text-[#9A5B00] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={statutoryWordingConfirmed}
+                onChange={(e) => setStatutoryWordingConfirmed(e.target.checked)}
+                className="mt-0.5 accent-[#0071E3]"
+              />
+              <span>
+                I explicitly confirm the statutory wording and note adaptations ([ADAPTATION - PENDING CA APPROVAL per UNRES-NOTE-001] / UNRES-NOTE-002) and understand UDIN validation is syntactic only.
+              </span>
+            </label>
+
+            {openIssuesCount > 0 && (
+              <div className="p-3 rounded-[12px] bg-[#FFECEF] border border-[#F7C6CC] text-xs text-[#D70015] font-medium">
+                {openIssuesCount} open correction issue(s) must be resolved before CA approval.
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2.5 pt-1">
               <Button
                 type="button"
@@ -336,6 +368,8 @@ export const ReviewApprovalView: React.FC = () => {
                 disabled={
                   !eligibility.canApprove ||
                   !checklistConfirmed ||
+                  !statutoryWordingConfirmed ||
+                  openIssuesCount > 0 ||
                   !reviewerName.trim()
                 }
                 onClick={handleApprove}

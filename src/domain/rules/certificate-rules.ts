@@ -151,6 +151,7 @@ export function evaluateFinalExportEligibility(params: {
   totalAssetsINR: number;
   warnings: FinancialWarning[];
   review: CAReviewDecision;
+  openCorrectionIssuesCount?: number;
 }): FinalExportEligibilityResult {
   const issues: string[] = [];
   const udinRes = validateIcaiUdin(params.caDetails.udin, params.caDetails.membershipNumber);
@@ -173,6 +174,18 @@ export function evaluateFinalExportEligibility(params: {
     issues.push('Certificate must be explicitly CA-approved in Review & Approval before final export.');
   }
 
+  if (params.review.statutoryWordingConfirmed === false) {
+    issues.push(
+      'Statutory wording adaptation ([ADAPTATION - PENDING CA APPROVAL per UNRES-NOTE-001]) must be explicitly confirmed by a CA.'
+    );
+  }
+
+  if ((params.openCorrectionIssuesCount ?? 0) > 0) {
+    issues.push(
+      `${params.openCorrectionIssuesCount} open correction issue(s) must be resolved before final PDF export.`
+    );
+  }
+
   return {
     allowed: issues.length === 0 && Boolean(udinRes.normalized),
     issues,
@@ -181,16 +194,26 @@ export function evaluateFinalExportEligibility(params: {
 }
 
 /**
- * Derives explicit lifecycle status from completion, CA review decision, and export state.
- * Completing the wizard alone NEVER auto-approves a certificate.
+ * Derives explicit lifecycle status from completion, CA review decision, correction state, and export state.
+ * Completing the wizard or generating a draft PDF NEVER auto-approves a certificate.
  */
 export function determineCertificateStatus(params: {
   isDataComplete: boolean;
   review: CAReviewDecision;
   hasBeenGenerated: boolean;
+  isExported?: boolean;
+  hasCorrectionRequest?: boolean;
+  openCorrectionIssuesCount?: number;
 }): CertificateLifecycleStatus {
+  if (params.hasCorrectionRequest || (params.openCorrectionIssuesCount ?? 0) > 0) {
+    return 'correction_required';
+  }
   if (params.review.status === 'approved' && params.isDataComplete) {
+    if (params.isExported) return 'exported';
     return params.hasBeenGenerated ? 'generated' : 'approved';
+  }
+  if (params.hasBeenGenerated) {
+    return 'generated';
   }
   if (params.review.status === 'correction_requested') {
     return 'pending_ca_review';
@@ -204,7 +227,9 @@ export function determineCertificateStatus(params: {
 export const CERTIFICATE_STATUS_LABELS: Record<CertificateLifecycleStatus, string> = {
   draft: 'Draft',
   data_complete: 'Data Complete',
-  pending_ca_review: 'Pending CA Review',
-  approved: 'Approved by CA',
   generated: 'Generated',
+  correction_required: 'Correction Required',
+  pending_ca_review: 'Under CA Review',
+  approved: 'Approved by CA',
+  exported: 'Exported',
 };
