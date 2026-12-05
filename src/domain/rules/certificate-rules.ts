@@ -95,6 +95,7 @@ export function evaluateApprovalEligibility(params: {
   warnings: FinancialWarning[];
   roundingDiscrepancy?: RoundingDiscrepancyInfo;
   review?: CAReviewDecision;
+  openCorrectionIssuesCount?: number;
 }): ApprovalEligibilityResult {
   const validationIssues: string[] = [];
 
@@ -130,6 +131,12 @@ export function evaluateApprovalEligibility(params: {
     );
   }
 
+  if ((params.openCorrectionIssuesCount ?? 0) > 0) {
+    blockingCalculationIssues.push(
+      `${params.openCorrectionIssuesCount} open correction issue(s) must be resolved before CA approval.`
+    );
+  }
+
   const isDataComplete = validationIssues.length === 0 && params.totalAssetsINR > 0;
   const canApprove = isDataComplete && blockingCalculationIssues.length === 0;
 
@@ -144,12 +151,16 @@ export function evaluateApprovalEligibility(params: {
 export interface FinalExportEligibilityResult {
   allowed: boolean;
   issues: string[];
+  mandatoryBlockers: string[];
+  warnings: string[];
+  optionalDocuments: string[];
   normalizedUdin?: string;
 }
 
 /**
  * Evaluates whether a certificate may be finalized/exported as a FINAL certificate.
- * Draft previews/exports remain allowed without UDIN; Final export strictly requires CA approval + valid 18-char UDIN.
+ * Draft previews/exports remain allowed without UDIN; Final export strictly requires CA approval,
+ * confirmed checklist & statutory wording, confirmed rounding policy (if discrepancy exists), and valid 18-char UDIN syntax.
  */
 export function evaluateFinalExportEligibility(params: {
   certificateType: 'student_visa' | 'tourist_visa';
@@ -162,11 +173,12 @@ export function evaluateFinalExportEligibility(params: {
   review: CAReviewDecision;
   roundingDiscrepancy?: RoundingDiscrepancyInfo;
   openCorrectionIssuesCount?: number;
+  uploadedDocumentsCount?: number;
 }): FinalExportEligibilityResult {
-  const issues: string[] = [];
+  const mandatoryBlockers: string[] = [];
   const udinRes = validateIcaiUdin(params.caDetails.udin, params.caDetails.membershipNumber);
   if (!udinRes.valid && udinRes.message) {
-    issues.push(udinRes.message);
+    mandatoryBlockers.push(`${udinRes.message} (Syntax check only — does not verify ICAI portal registration.)`);
   }
 
   const approvalRes = evaluateApprovalEligibility({
@@ -179,28 +191,47 @@ export function evaluateFinalExportEligibility(params: {
     warnings: params.warnings,
     roundingDiscrepancy: params.roundingDiscrepancy,
     review: params.review,
+    openCorrectionIssuesCount: params.openCorrectionIssuesCount,
   });
-  issues.push(...approvalRes.validationIssues, ...approvalRes.blockingCalculationIssues);
+  mandatoryBlockers.push(...approvalRes.validationIssues, ...approvalRes.blockingCalculationIssues);
 
   if (params.review.status !== 'approved') {
-    issues.push('Certificate must be explicitly CA-approved in Review & Approval before final export.');
+    mandatoryBlockers.push('Certificate must be explicitly CA-approved in Review & Approval before final export.');
   }
 
-  if (params.review.statutoryWordingConfirmed === false) {
-    issues.push(
-      'Statutory wording adaptation ([ADAPTATION - PENDING CA APPROVAL per UNRES-NOTE-001]) must be explicitly confirmed by a CA.'
+  if (params.review.checklistConfirmed !== true) {
+    mandatoryBlockers.push('CA review checklist confirmation is required before final export.');
+  }
+
+  if (params.review.statutoryWordingConfirmed !== true) {
+    mandatoryBlockers.push(
+      'Statutory wording adaptation ([ADAPTATION - PENDING CA APPROVAL per UNRES-NOTE-001 / UNRES-NOTE-002]) must be explicitly confirmed by a CA.'
     );
   }
 
-  if ((params.openCorrectionIssuesCount ?? 0) > 0) {
-    issues.push(
-      `${params.openCorrectionIssuesCount} open correction issue(s) must be resolved before final PDF export.`
+  const warnings = params.warnings
+    .filter((w) => w.severity !== 'blocking')
+    .map((w) => w.message);
+
+  if (params.roundingDiscrepancy?.hasDiscrepancy && params.review.roundingPolicyConfirmed === true) {
+    warnings.push(
+      `Subtotal rounding delta (${params.roundingDiscrepancy.currencySymbol}${params.roundingDiscrepancy.discrepancyDeltaFC.toFixed(2)} ${params.roundingDiscrepancy.currencyCode}) disclosed under CA-confirmed rounding policy.`
+    );
+  }
+
+  const optionalDocuments: string[] = [];
+  if ((params.uploadedDocumentsCount ?? 0) === 0) {
+    optionalDocuments.push(
+      'No supporting evidence files uploaded yet (optional unless required by CA engagement policy).'
     );
   }
 
   return {
-    allowed: issues.length === 0 && Boolean(udinRes.normalized),
-    issues,
+    allowed: mandatoryBlockers.length === 0 && Boolean(udinRes.normalized),
+    issues: mandatoryBlockers,
+    mandatoryBlockers,
+    warnings,
+    optionalDocuments,
     normalizedUdin: udinRes.normalized,
   };
 }
@@ -208,6 +239,7 @@ export function evaluateFinalExportEligibility(params: {
 /**
  * Derives explicit lifecycle status from completion, CA review decision, correction state, and export state.
  * Completing the wizard or generating a draft PDF NEVER auto-approves a certificate.
+ * Incomplete mandatory CA confirmations (checklist, statutory wording, rounding policy) downgrade 'approved' to 'pending_ca_review'.
  */
 export function determineCertificateStatus(params: {
   isDataComplete: boolean;
@@ -216,11 +248,20 @@ export function determineCertificateStatus(params: {
   isExported?: boolean;
   hasCorrectionRequest?: boolean;
   openCorrectionIssuesCount?: number;
+  hasRoundingDiscrepancy?: boolean;
 }): CertificateLifecycleStatus {
   if (params.hasCorrectionRequest || (params.openCorrectionIssuesCount ?? 0) > 0) {
     return 'correction_required';
   }
+  const hasCompleteCaConfirmations =
+    params.review.checklistConfirmed === true &&
+    params.review.statutoryWordingConfirmed === true &&
+    (!params.hasRoundingDiscrepancy || params.review.roundingPolicyConfirmed === true);
+
   if (params.review.status === 'approved' && params.isDataComplete) {
+    if (!hasCompleteCaConfirmations) {
+      return 'pending_ca_review';
+    }
     if (params.isExported) return 'exported';
     return params.hasBeenGenerated ? 'generated' : 'approved';
   }

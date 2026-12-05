@@ -45,6 +45,7 @@ export const PreviewStep: React.FC = () => {
     setCorrectionModeOpen,
   } = useWizard();
   const {
+    workspace,
     saveActiveCertificateToWorkspace,
     finalizeActiveCertificate,
     setActiveSection,
@@ -71,6 +72,9 @@ export const PreviewStep: React.FC = () => {
     state.caDetails.udin,
     state.caDetails.membershipNumber
   );
+  const uploadedDocumentsCount = workspace.evidence.filter(
+    (e) => e.certificateId === state.certificateId
+  ).length;
   const finalEligibility = evaluateFinalExportEligibility({
     certificateType: state.certificateType,
     caDetails: state.caDetails,
@@ -82,6 +86,7 @@ export const PreviewStep: React.FC = () => {
     review: state.reviewDecision,
     roundingDiscrepancy: state.summary.roundingDiscrepancy,
     openCorrectionIssuesCount: openIssuesCount,
+    uploadedDocumentsCount,
   });
 
   const renderContext: CertificateRenderContext = {
@@ -533,7 +538,12 @@ export const PreviewStep: React.FC = () => {
                 type="button"
                 variant="accent"
                 size="sm"
-                disabled={pdfDownloading !== null}
+                disabled={pdfDownloading !== null || !finalEligibility.allowed}
+                title={
+                  !finalEligibility.allowed
+                    ? finalEligibility.mandatoryBlockers[0] || 'Resolve mandatory blockers before final export'
+                    : 'Finalize & Export Final PDF'
+                }
                 onClick={handleFinalizeAndExportPdf}
               >
                 <ShieldCheck className="w-4 h-4" />
@@ -595,7 +605,7 @@ export const PreviewStep: React.FC = () => {
             <div className="text-xs pb-1.5">
               {udinValidation.valid ? (
                 <span className="text-[#1E7E34] font-semibold">
-                  UDIN syntax valid ({udinValidation.normalized})
+                  UDIN syntax valid ({udinValidation.normalized}) — syntax check only, not ICAI portal verified
                 </span>
               ) : (
                 <span className="text-[#9A5B00]">
@@ -604,6 +614,41 @@ export const PreviewStep: React.FC = () => {
               )}
             </div>
           </div>
+
+          {(finalEligibility.mandatoryBlockers.length > 0 ||
+            finalEligibility.warnings.length > 0 ||
+            finalEligibility.optionalDocuments.length > 0) && (
+            <div className="pt-3 border-t border-[#E5E5EA] space-y-2 text-xs">
+              {finalEligibility.mandatoryBlockers.length > 0 && (
+                <div className="p-2.5 rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] space-y-1">
+                  <div className="font-semibold">
+                    Mandatory Blockers ({finalEligibility.mandatoryBlockers.length}) — Final Export Disabled
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {finalEligibility.mandatoryBlockers.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {finalEligibility.warnings.length > 0 && (
+                <div className="p-2.5 rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] space-y-1">
+                  <div className="font-semibold">Warnings ({finalEligibility.warnings.length}) — Non-Blocking</div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {finalEligibility.warnings.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {finalEligibility.optionalDocuments.length > 0 && (
+                <div className="p-2 rounded-[10px] border border-[#E5E5EA] bg-white text-[#6E6E73]">
+                  <span className="font-medium text-[#1D1D1F]">Optional Supporting Documents:</span>{' '}
+                  {finalEligibility.optionalDocuments.join(' ')}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {finalNotice && (

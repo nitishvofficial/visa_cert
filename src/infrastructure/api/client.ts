@@ -208,6 +208,24 @@ export const workspaceApi = {
         method: 'DELETE',
       }
     ),
+  checkExportEligibility: (certificateId: string, udin?: string) =>
+    apiRequest<{
+      allowed: boolean;
+      mandatoryBlockers: Array<{ code: string; message: string }>;
+      warnings: Array<{ code: string; message: string }>;
+      optionalDocumentsNotice: Array<{ code: string; message: string }>;
+      normalizedUdin: string | null;
+      udinVerificationMode: 'syntax_only';
+      caApproved: boolean;
+      hasRoundingDiscrepancy: boolean;
+      roundingPolicyConfirmed: boolean;
+      statutoryWordingConfirmed: boolean;
+      checklistConfirmed: boolean;
+      openIssuesCount: number;
+    }>(`/api/certificates/${encodeURIComponent(certificateId)}/export-eligibility`, {
+      method: 'POST',
+      body: JSON.stringify({ udin: udin ?? '' }),
+    }),
   finalizeCertificate: (certificateId: string, udin: string) =>
     apiRequest<{
       finalized: boolean;

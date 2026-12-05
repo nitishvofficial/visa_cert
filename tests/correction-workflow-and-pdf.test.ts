@@ -296,7 +296,7 @@ describe('Certificate Review, Correction & PDF Regeneration Suite', () => {
       currency: { currencyCode: 'USD', currencySymbol: '$', exchangeRateINR: 84.5 },
       exchangeRateMeta: draft.exchangeRateMeta,
       dateOfReport: draft.caDetails.dateOfReport,
-      annexures: draft.annexures,
+      annexures: draft.annexures!,
     });
 
     // Exact row-level vs aggregate check + Annexure III excluded
@@ -421,5 +421,63 @@ describe('Certificate Review, Correction & PDF Regeneration Suite', () => {
     const pdfV2 = await generateCertificatePdfBuffer(ctxV2);
     assert.ok(Buffer.from(pdfV2).toString('latin1').startsWith('%PDF-'));
     assert.notEqual(Buffer.compare(Buffer.from(pdfV1), Buffer.from(pdfV2)), 0);
+  });
+
+  it('never displays Approved by CA with unresolved UNRES-NOTE-001/UNRES-ROUND-001 and separates blockers vs warnings vs optional docs', () => {
+    const draft = createTouristDemoProfile();
+    draft.isDemoProfile = false;
+    const report = computeCentralFinancialReport({
+      certificateType: 'tourist_visa',
+      isEducationLoanAvailed: false,
+      currency: draft.currencyDetails,
+      exchangeRateMeta: draft.exchangeRateMeta,
+      dateOfReport: draft.caDetails.dateOfReport,
+      annexures: draft.annexures!,
+    });
+
+    // Even if a stale snapshot says reviewDecision.status = 'approved', missing statutoryWordingConfirmed
+    // or missing roundingPolicyConfirmed MUST downgrade lifecycleStatus to 'pending_ca_review'.
+    const downgradedStatus = determineCertificateStatus({
+      isDataComplete: true,
+      review: {
+        status: 'approved',
+        reviewedBy: 'CA. Demo',
+        notes: 'Stale approval',
+        checklistConfirmed: true,
+        statutoryWordingConfirmed: false,
+        roundingPolicyConfirmed: false,
+      },
+      hasBeenGenerated: true,
+      hasRoundingDiscrepancy: report.summary.roundingDiscrepancy.hasDiscrepancy,
+    });
+    assert.equal(downgradedStatus, 'pending_ca_review');
+    assert.notEqual(downgradedStatus, 'approved');
+
+    // Final export gate separates Mandatory Blockers vs Non-Blocking Warnings vs Optional Supporting Docs
+    const gate = evaluateFinalExportEligibility({
+      certificateType: 'tourist_visa',
+      caDetails: { ...draft.caDetails, udin: '26123456AAAA123456' },
+      currencyDetails: draft.currencyDetails,
+      studentClientDetails: draft.studentClientDetails,
+      touristClientDetails: draft.touristClientDetails,
+      totalAssetsINR: report.summary.totalAssetsINR,
+      warnings: report.warnings,
+      review: {
+        status: 'approved',
+        reviewedBy: 'CA. Demo',
+        notes: 'Incomplete confirmations',
+        checklistConfirmed: true,
+        statutoryWordingConfirmed: false,
+        roundingPolicyConfirmed: false,
+      },
+      roundingDiscrepancy: report.summary.roundingDiscrepancy,
+      openCorrectionIssuesCount: 0,
+      uploadedDocumentsCount: 0,
+    });
+    assert.equal(gate.allowed, false);
+    assert.ok(gate.mandatoryBlockers.some((m) => m.includes('UNRES-NOTE-001')));
+    assert.ok(gate.optionalDocuments.length > 0);
+    // Missing supporting documents must NOT be classified as a mandatory blocker
+    assert.ok(!gate.mandatoryBlockers.some((m) => m.toLowerCase().includes('supporting evidence')));
   });
 });

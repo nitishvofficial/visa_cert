@@ -6,7 +6,7 @@ import uuid
 from decimal import Decimal
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -24,6 +24,13 @@ def _make_test_app():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_fk(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     Base.metadata.create_all(bind=engine)
     SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
@@ -344,3 +351,65 @@ def test_backend_rounding_discrepancy_consistency_and_approval_gate():
     )
     assert ok.status_code == 200
     assert ok.json()["certificate"]["status"] == "approved"
+
+
+def test_export_eligibility_gate_client_cascade_and_multi_cert_isolation():
+    app, active_user, user_a, user_b = _make_test_app()
+    client = TestClient(app)
+
+    # Create two isolated certificates under two clients
+    for cid, cert_id, bank_amt in [
+        ("cli-iso-1", "cert-1fc1e7f9", 1500000),
+        ("cli-iso-2", "cert-17c9dd08", 2500000),
+    ]:
+        res = client.put(
+            f"/api/certificates/{cert_id}",
+            json={
+                "clientId": cid,
+                "title": f"Cert {cert_id}",
+                "certificateType": "tourist_visa",
+                "status": "generated",
+                "totalAssetsINR": 9500000 + bank_amt,
+                "totalAssetsFC": 112000,
+                "currencyCode": "USD",
+                "currencySymbol": "$",
+                "snapshot": _sample_snapshot(bank_inr=bank_amt, rate=84.5),
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["status"] == "generated"
+
+    # Export eligibility returns mandatory blockers and syntax-only UDIN mode when unapproved
+    gate_res = client.post(
+        "/api/certificates/cert-1fc1e7f9/export-eligibility",
+        json={"udin": "26123456AAAA123456"},
+    )
+    assert gate_res.status_code == 200
+    gate = gate_res.json()
+    assert gate["allowed"] is False
+    assert gate["udinVerificationMode"] == "syntax_only"
+    assert gate["caApproved"] is False
+    blocker_codes = {b["code"] for b in gate["mandatoryBlockers"]}
+    assert "CERT_NOT_CA_APPROVED" in blocker_codes
+    assert "UNRES-NOTE-001" in blocker_codes
+    assert len(gate["optionalDocumentsNotice"]) >= 1
+    assert "OPTIONAL_SUPPORTING_DOCS" not in blocker_codes
+
+    # Multi-cert isolation: cert-1fc1e7f9 and cert-17c9dd08 keep distinct snapshots and clientIds
+    c1 = client.get("/api/certificates/cert-1fc1e7f9").json()["certificate"]
+    c2 = client.get("/api/certificates/cert-17c9dd08").json()["certificate"]
+    assert c1["clientId"] == "cli-iso-1"
+    assert c2["clientId"] == "cli-iso-2"
+    assert c1["snapshot"]["annexures"]["bankBalances"][0]["amountINR"] == 1500000
+    assert c2["snapshot"]["annexures"]["bankBalances"][0]["amountINR"] == 2500000
+
+    # Cross-tenant check returns 404
+    active_user["current"] = user_b
+    assert client.post("/api/certificates/cert-1fc1e7f9/export-eligibility", json={"udin": ""}).status_code == 404
+
+    # Deleting client cli-iso-1 cascades cleanly without ORM loading snapshots
+    active_user["current"] = user_a
+    del_res = client.delete("/api/clients/cli-iso-1")
+    assert del_res.status_code == 200
+    assert client.get("/api/certificates/cert-1fc1e7f9").status_code == 404
+    assert client.get("/api/certificates/cert-17c9dd08").status_code == 200

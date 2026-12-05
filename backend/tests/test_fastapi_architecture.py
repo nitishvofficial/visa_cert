@@ -621,8 +621,8 @@ def test_udin_mandatory_and_icai_format_at_final_export():
     assert bypass_no_udin.status_code == 400
     assert "UDIN is mandatory for final certificate export." in bypass_no_udin.json()["detail"]
 
-    # 3. Bypass attempt with valid UDIN while unapproved -> rejected 400
-    bypass_unapproved = client.put(
+    # 2b. Draft-generated save (status='generated') without UDIN -> PASS (200)
+    draft_generated = client.put(
         "/api/certificates/cert-udin-1",
         headers=headers_a,
         json={
@@ -630,6 +630,24 @@ def test_udin_mandatory_and_icai_format_at_final_export():
             "title": "UDIN Draft Cert",
             "certificateType": "student_visa",
             "status": "generated",
+            "totalAssetsINR": 850000,
+            "totalAssetsFC": 10000,
+            "currencyCode": "USD",
+            "currencySymbol": "$",
+            "snapshot": {**base_snapshot, "hasBeenGenerated": True, "isFinalized": False, "exportMode": "draft"},
+        },
+    )
+    assert draft_generated.status_code == 200
+
+    # 3. Bypass attempt via PUT status='exported' with valid UDIN while unapproved -> rejected 400
+    bypass_unapproved = client.put(
+        "/api/certificates/cert-udin-1",
+        headers=headers_a,
+        json={
+            "clientId": "cli-udin-1",
+            "title": "UDIN Draft Cert",
+            "certificateType": "student_visa",
+            "status": "exported",
             "totalAssetsINR": 850000,
             "totalAssetsFC": 10000,
             "currencyCode": "USD",
@@ -664,6 +682,7 @@ def test_udin_mandatory_and_icai_format_at_final_export():
                     "reviewedBy": "CA. UDIN Tester",
                     "notes": "Verified",
                     "checklistConfirmed": True,
+                    "statutoryWordingConfirmed": True,
                 },
             },
         },

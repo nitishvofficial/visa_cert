@@ -396,7 +396,7 @@ def upsert_certificate(
         or (str(ca_details.get("udin") or "") if isinstance(ca_details, dict) else "")
     )
     wants_final = (
-        body.status == "generated"
+        body.status == "exported"
         or bool(sanitized_snapshot.get("isFinalized"))
         or sanitized_snapshot.get("exportMode") == "final"
     )
@@ -524,6 +524,164 @@ def upsert_certificate(
     }
 
 
+def _evaluate_export_gate(
+    cert: Certificate,
+    db: Session,
+    user_id: Any,
+    candidate_udin: str | None = None,
+) -> dict[str, Any]:
+    """Evaluate mandatory blockers, non-blocking warnings, and optional document notices for final export."""
+    snapshot = dict(cert.snapshot_json or {})
+    annexures_payload = snapshot.get("annexures") if isinstance(snapshot.get("annexures"), dict) else {}
+    student_details = snapshot.get("studentClientDetails") if isinstance(snapshot.get("studentClientDetails"), dict) else {}
+    calc_summary = aggregate_certificate_annexures(
+        annexures_payload=annexures_payload,
+        exchange_rate_inr=cert.exchange_rate_inr,
+        education_loan_availed=bool(student_details.get("educationLoanAvailed", False)),
+    )
+
+    ca_details = dict(snapshot.get("caDetails") or {}) if isinstance(snapshot.get("caDetails"), dict) else {}
+    review_decision = snapshot.get("reviewDecision") if isinstance(snapshot.get("reviewDecision"), dict) else {}
+    review_status = str(review_decision.get("status") or "").strip().lower()
+
+    checklist_confirmed = bool(review_decision.get("checklistConfirmed", False))
+    statutory_confirmed = bool(review_decision.get("statutoryWordingConfirmed", False))
+    rounding_confirmed = (
+        True if not calc_summary["has_rounding_discrepancy"] else bool(review_decision.get("roundingPolicyConfirmed"))
+    )
+
+    open_issues_count = db.scalar(
+        select(func.count(CertificateCorrectionIssue.id)).where(
+            CertificateCorrectionIssue.user_id == user_id,
+            CertificateCorrectionIssue.certificate_id == cert.id,
+            CertificateCorrectionIssue.status.in_(("open", "in_progress")),
+        )
+    ) or 0
+
+    doc_count = db.scalar(
+        select(func.count(DocumentRecord.id)).where(
+            DocumentRecord.certificate_id == cert.id,
+        )
+    ) or 0
+
+    mandatory_blockers: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+    optional_documents_notice: list[dict[str, str]] = []
+
+    ca_approved_flag = (cert.status in ("approved", "exported") or review_status == "approved")
+    if not ca_approved_flag:
+        mandatory_blockers.append({
+            "code": "CERT_NOT_CA_APPROVED",
+            "message": "Certificate must be explicitly CA-approved before final export.",
+        })
+    if not checklist_confirmed:
+        mandatory_blockers.append({
+            "code": "CHECKLIST_INCOMPLETE",
+            "message": "CA review checklist confirmation is required before final export.",
+        })
+    if not statutory_confirmed:
+        mandatory_blockers.append({
+            "code": "UNRES-NOTE-001",
+            "message": "Statutory wording adaptation (UNRES-NOTE-001 / UNRES-NOTE-002) is pending CA approval.",
+        })
+    if calc_summary["has_rounding_discrepancy"] and not rounding_confirmed:
+        mandatory_blockers.append({
+            "code": "UNRES-ROUND-001",
+            "message": (
+                f"Unresolved subtotal rounding discrepancy (UNRES-ROUND-001): "
+                f"row sum {calc_summary['displayed_rows_sum_fc']} differs from aggregate "
+                f"{calc_summary['converted_aggregate_fc']} by {calc_summary['rounding_discrepancy_delta_fc']}."
+            ),
+        })
+    elif calc_summary["has_rounding_discrepancy"] and rounding_confirmed:
+        warnings.append({
+            "code": "UNRES-ROUND-001_CONFIRMED",
+            "message": (
+                f"Subtotal rounding delta ({calc_summary['rounding_discrepancy_delta_fc']}) disclosed under CA-confirmed rounding policy."
+            ),
+        })
+    if open_issues_count > 0:
+        mandatory_blockers.append({
+            "code": "OPEN_CORRECTION_ISSUES",
+            "message": f"{open_issues_count} open correction issue(s) must be resolved before final export.",
+        })
+    if cert.total_assets_inr <= 0:
+        mandatory_blockers.append({
+            "code": "ZERO_NET_WORTH",
+            "message": "Certificate must contain positive confirmed net worth before final export.",
+        })
+
+    raw_udin = (
+        (candidate_udin if candidate_udin is not None else "")
+        or str(ca_details.get("udin") or "")
+        or str(snapshot.get("udin") or "")
+    )
+    normalized_udin: str | None = None
+    try:
+        normalized_udin = validate_icai_udin(raw_udin)
+    except ValueError as exc:
+        mandatory_blockers.append({
+            "code": "UDIN_SYNTAX_INVALID",
+            "message": f"{exc} (Syntax check only — does not verify ICAI portal registration.)",
+        })
+
+    if doc_count == 0:
+        optional_documents_notice.append({
+            "code": "OPTIONAL_SUPPORTING_DOCS",
+            "message": "No supporting evidence files uploaded to S3 yet (optional unless required by CA engagement policy).",
+        })
+
+    effective_ca_approved = (
+        ca_approved_flag
+        and checklist_confirmed
+        and statutory_confirmed
+        and rounding_confirmed
+        and open_issues_count == 0
+    )
+
+    return {
+        "allowed": len(mandatory_blockers) == 0,
+        "mandatoryBlockers": mandatory_blockers,
+        "warnings": warnings,
+        "optionalDocumentsNotice": optional_documents_notice,
+        "normalizedUdin": normalized_udin,
+        "udinVerificationMode": "syntax_only",
+        "caApproved": effective_ca_approved,
+        "hasRoundingDiscrepancy": calc_summary["has_rounding_discrepancy"],
+        "roundingPolicyConfirmed": rounding_confirmed,
+        "statutoryWordingConfirmed": statutory_confirmed,
+        "checklistConfirmed": checklist_confirmed,
+        "openIssuesCount": open_issues_count,
+    }
+
+
+@router.post("/api/certificates/{cert_id}/export-eligibility")
+def check_certificate_export_eligibility(
+    cert_id: str,
+    body: CertificateFinalizeRequest | None = None,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify server-side whether a certificate satisfies all mandatory CA approval & export gates."""
+    cert = db.scalar(
+        select(Certificate).where(
+            Certificate.user_id == user.id,
+            Certificate.external_cert_key == cert_id,
+        )
+    )
+    if cert is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Certificate not found or access denied.",
+        )
+    return _evaluate_export_gate(
+        cert=cert,
+        db=db,
+        user_id=user.id,
+        candidate_udin=body.udin if body else None,
+    )
+
+
 @router.post("/api/certificates/{cert_id}/finalize")
 def finalize_certificate_export(
     cert_id: str,
@@ -544,45 +702,22 @@ def finalize_certificate_export(
             detail="Certificate not found or access denied.",
         )
 
+    gate = _evaluate_export_gate(
+        cert=cert,
+        db=db,
+        user_id=user.id,
+        candidate_udin=body.udin if body else None,
+    )
+    if not gate["allowed"]:
+        first_blocker = gate["mandatoryBlockers"][0]
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=first_blocker["message"],
+        )
+
     snapshot = dict(cert.snapshot_json or {})
     ca_details = dict(snapshot.get("caDetails") or {}) if isinstance(snapshot.get("caDetails"), dict) else {}
-    review_decision = snapshot.get("reviewDecision") if isinstance(snapshot.get("reviewDecision"), dict) else {}
-    review_status = str(review_decision.get("status") or "").strip().lower()
-
-    if cert.status not in ("approved", "generated", "exported") and review_status != "approved":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Certificate must be explicitly CA-approved before final export.",
-        )
-
-    open_issues_count = db.scalar(
-        select(func.count(CertificateCorrectionIssue.id)).where(
-            CertificateCorrectionIssue.user_id == user.id,
-            CertificateCorrectionIssue.certificate_id == cert.id,
-            CertificateCorrectionIssue.status.in_(("open", "in_progress")),
-        )
-    ) or 0
-    if open_issues_count > 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{open_issues_count} open correction issue(s) must be resolved before final export.",
-        )
-
-    if cert.total_assets_inr <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Certificate must contain positive confirmed net worth before final export.",
-        )
-
-    candidate_udin = (
-        (body.udin if body and body.udin is not None else "")
-        or str(ca_details.get("udin") or "")
-        or str(snapshot.get("udin") or "")
-    )
-    try:
-        normalized_udin = validate_icai_udin(candidate_udin)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    normalized_udin = str(gate["normalizedUdin"])
 
     finalized_at = datetime.now(timezone.utc).isoformat()
     ca_details["udin"] = normalized_udin

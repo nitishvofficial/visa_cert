@@ -364,6 +364,9 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
   }, [rawAnnexures, engineReport.rowConvertedFC]);
 
   const lifecycleStatus = useMemo(() => {
+    const openIssuesCount = correctionIssues.filter(
+      (i) => i.status === 'open' || i.status === 'in_progress'
+    ).length;
     const eligibility = evaluateApprovalEligibility({
       certificateType,
       caDetails,
@@ -374,10 +377,8 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       warnings: engineReport.warnings,
       roundingDiscrepancy: engineReport.summary.roundingDiscrepancy,
       review: reviewDecision,
+      openCorrectionIssuesCount: openIssuesCount,
     });
-    const openIssuesCount = correctionIssues.filter(
-      (i) => i.status === 'open' || i.status === 'in_progress'
-    ).length;
     return determineCertificateStatus({
       isDataComplete: eligibility.isDataComplete,
       review: reviewDecision,
@@ -385,6 +386,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       isExported,
       hasCorrectionRequest: reviewDecision.status === 'correction_requested',
       openCorrectionIssuesCount: openIssuesCount,
+      hasRoundingDiscrepancy: engineReport.summary.roundingDiscrepancy?.hasDiscrepancy,
     });
   }, [
     certificateType,
@@ -393,6 +395,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     studentClientDetails,
     touristClientDetails,
     engineReport.summary.totalAssetsINR,
+    engineReport.summary.roundingDiscrepancy,
     engineReport.warnings,
     reviewDecision,
     hasBeenGenerated,

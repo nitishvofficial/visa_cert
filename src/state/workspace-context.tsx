@@ -44,7 +44,7 @@ import {
   type EncryptedBundle,
 } from '../infrastructure/crypto/encrypted-export.ts';
 import { ApiError, workspaceApi } from '../infrastructure/api/client.ts';
-import { validateIcaiUdin } from '../domain/validation/schemas.ts';
+import { evaluateFinalExportEligibility } from '../domain/rules/certificate-rules.ts';
 import { useAuth } from './auth-context.tsx';
 import { useWizard } from './wizard-context.tsx';
 
@@ -523,17 +523,32 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     async (
       udinInput: string
     ): Promise<{ finalized: boolean; udin: string; finalizedAt: string }> => {
-      const check = validateIcaiUdin(udinInput, wizardState.caDetails.membershipNumber);
-      if (!check.valid || !check.normalized) {
-        throw new Error(check.message || 'UDIN is mandatory for final certificate export.');
-      }
-      if (wizardState.reviewDecision.status !== 'approved') {
+      const openIssuesCount = wizardState.correctionIssues.filter(
+        (i) => i.status === 'open' || i.status === 'in_progress'
+      ).length;
+      const uploadedDocsCount = workspace.evidence.filter(
+        (ev) => ev.certificateId === wizardState.certificateId
+      ).length;
+      const localGate = evaluateFinalExportEligibility({
+        certificateType: wizardState.certificateType,
+        caDetails: { ...wizardState.caDetails, udin: udinInput },
+        currencyDetails: wizardState.currencyDetails,
+        studentClientDetails: wizardState.studentClientDetails,
+        touristClientDetails: wizardState.touristClientDetails,
+        totalAssetsINR: wizardState.summary.totalAssetsINR,
+        warnings: wizardState.warnings,
+        review: wizardState.reviewDecision,
+        roundingDiscrepancy: wizardState.summary.roundingDiscrepancy,
+        openCorrectionIssuesCount: openIssuesCount,
+        uploadedDocumentsCount: uploadedDocsCount,
+      });
+      if (!localGate.allowed || !localGate.normalizedUdin) {
         throw new Error(
-          'Certificate must be explicitly CA-approved in Review & Approval before final export.'
+          localGate.mandatoryBlockers[0] || 'Certificate does not meet mandatory CA approval & export gates.'
         );
       }
 
-      const normalizedUdin = check.normalized;
+      const normalizedUdin = localGate.normalizedUdin;
       const snapshotWithUdin: WizardDraftPayload = {
         ...getSerializableDraft(),
         caDetails: { ...wizardState.caDetails, udin: normalizedUdin },
@@ -578,6 +593,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
           currencySymbol: wizardState.currencyDetails.currencySymbol || '$',
           snapshot: snapshotWithUdin,
         });
+        const serverGate = await workspaceApi.checkExportEligibility(
+          wizardState.certificateId,
+          normalizedUdin
+        );
+        if (!serverGate.allowed) {
+          throw new Error(
+            serverGate.mandatoryBlockers[0]?.message ||
+              'Backend eligibility check blocked final certificate export.'
+          );
+        }
         const res = await workspaceApi.finalizeCertificate(
           wizardState.certificateId,
           normalizedUdin
@@ -597,7 +622,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         clientId: wizardState.clientId,
         title: certTitle,
         certificateType: wizardState.certificateType,
-        status: 'generated',
+        status: 'exported',
         totalAssetsINR: wizardState.summary.totalAssetsINR,
         totalAssetsFC: wizardState.summary.totalAssetsFC,
         currencyCode: wizardState.currencyDetails.currencyCode || 'USD',
@@ -626,7 +651,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
 
       return { finalized: true, udin: normalizedUdin, finalizedAt };
     },
-    [wizardState, getSerializableDraft, accessMode, appendAudit]
+    [wizardState, workspace.evidence, getSerializableDraft, accessMode, appendAudit]
   );
 
   const openCertificateInWizard = useCallback(

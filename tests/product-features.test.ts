@@ -99,6 +99,7 @@ describe('Suite 12: UDIN Final Export Gate, Manual FX Entry & Local Structured T
       reviewedBy: 'CA. Rajeshwar Rao',
       notes: 'Approved',
       checklistConfirmed: true,
+      statutoryWordingConfirmed: true,
     };
 
     const blockedWithoutUdin = evaluateFinalExportEligibility({
@@ -112,7 +113,7 @@ describe('Suite 12: UDIN Final Export Gate, Manual FX Entry & Local Structured T
       review: approvedReview,
     });
     assert.equal(blockedWithoutUdin.allowed, false);
-    assert.ok(blockedWithoutUdin.issues.includes(UDIN_MANDATORY_MESSAGE));
+    assert.ok(blockedWithoutUdin.issues.some((m) => m.includes(UDIN_MANDATORY_MESSAGE)));
 
     const allowedWithUdin = evaluateFinalExportEligibility({
       certificateType: 'student_visa',

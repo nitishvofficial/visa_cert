@@ -123,7 +123,7 @@ class Client(Base):
 
     user: Mapped["UserProfile"] = relationship(back_populates="clients")
     certificates: Mapped[list["Certificate"]] = relationship(
-        back_populates="client", cascade="all, delete-orphan"
+        back_populates="client", cascade="all, delete-orphan", passive_deletes=True
     )
 
 
@@ -176,16 +176,16 @@ class Certificate(Base):
 
     client: Mapped["Client"] = relationship(back_populates="certificates")
     snapshots: Mapped[list["CertificateSnapshot"]] = relationship(
-        back_populates="certificate", cascade="all, delete-orphan"
+        back_populates="certificate", cascade="all, delete-orphan", passive_deletes=True
     )
     correction_issues: Mapped[list["CertificateCorrectionIssue"]] = relationship(
-        back_populates="certificate", cascade="all, delete-orphan"
+        back_populates="certificate", cascade="all, delete-orphan", passive_deletes=True
     )
     annexures: Mapped[list["Annexure"]] = relationship(
-        back_populates="certificate", cascade="all, delete-orphan"
+        back_populates="certificate", cascade="all, delete-orphan", passive_deletes=True
     )
     documents: Mapped[list["DocumentRecord"]] = relationship(
-        back_populates="certificate", cascade="all, delete-orphan"
+        back_populates="certificate", cascade="all, delete-orphan", passive_deletes=True
     )
 
 

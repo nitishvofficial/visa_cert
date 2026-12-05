@@ -199,6 +199,19 @@ describe('Suite 7: Central Financial Engine, Ownership & Lifecycle Gates', () =>
     });
     assert.equal(correctionStatus, 'pending_ca_review');
 
+    const incompleteApprovalStatus = determineCertificateStatus({
+      isDataComplete: eligibility.isDataComplete,
+      review: {
+        status: 'approved',
+        reviewedBy: 'CA. Rao',
+        notes: 'Missing statutory wording confirmation',
+        checklistConfirmed: true,
+        statutoryWordingConfirmed: false,
+      },
+      hasBeenGenerated: false,
+    });
+    assert.equal(incompleteApprovalStatus, 'pending_ca_review');
+
     const approvedStatus = determineCertificateStatus({
       isDataComplete: eligibility.isDataComplete,
       review: {
@@ -206,6 +219,7 @@ describe('Suite 7: Central Financial Engine, Ownership & Lifecycle Gates', () =>
         reviewedBy: 'CA. Rao',
         notes: 'Verified',
         checklistConfirmed: true,
+        statutoryWordingConfirmed: true,
       },
       hasBeenGenerated: false,
     });
@@ -218,6 +232,7 @@ describe('Suite 7: Central Financial Engine, Ownership & Lifecycle Gates', () =>
         reviewedBy: 'CA. Rao',
         notes: 'Verified',
         checklistConfirmed: true,
+        statutoryWordingConfirmed: true,
       },
       hasBeenGenerated: true,
     });

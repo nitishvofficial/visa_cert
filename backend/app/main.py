@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError, SQLAlchemyError
 
 from app.annexures.router import router as annexures_router
 from app.audit.router import router as audit_router
@@ -71,6 +73,50 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.exception_handler(SQLAlchemyError)
+    async def handle_sqlalchemy_error(_request: Request, exc: SQLAlchemyError) -> JSONResponse:
+        logger.exception("Database operation failed: %s", type(exc).__name__)
+        if isinstance(exc, IntegrityError):
+            msg = str(getattr(exc, "orig", exc))
+            if "ck_cert_status" in msg:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={
+                        "detail": "Database status constraint requires pending migration (20261204_0003). Apply Alembic migration before saving extended statuses.",
+                        "code": "SCHEMA_MIGRATION_REQUIRED",
+                    },
+                )
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "detail": "Database integrity constraint prevented saving this record. Verify referenced client and status fields.",
+                    "code": "DB_INTEGRITY_ERROR",
+                },
+            )
+        if isinstance(exc, ProgrammingError):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "detail": "Database schema is missing required columns/tables from pending Alembic migration (20261204_0003).",
+                    "code": "SCHEMA_MIGRATION_REQUIRED",
+                },
+            )
+        if isinstance(exc, OperationalError):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "detail": "Database service is temporarily unavailable.",
+                    "code": "DATABASE_UNAVAILABLE",
+                },
+            )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "detail": "An unexpected database error occurred while processing the request.",
+                "code": "DATABASE_ERROR",
+            },
+        )
 
     @app.get("/api/health", tags=["health"])
     def healthcheck() -> dict:
