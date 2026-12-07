@@ -69,6 +69,20 @@ export interface WorkspaceContextValue {
   ) => ClientProfile;
   deleteClient: (clientId: string) => void;
   saveActiveCertificateToWorkspace: (actorName?: string) => CertificateRecord;
+  approveActiveCertificate: (payload: {
+    reviewedBy: string;
+    notes: string;
+    checklistConfirmed: boolean;
+    statutoryWordingStatus: 'not_reviewed' | 'changes_pending' | 'confirmed';
+    statutoryWordingConfirmed: boolean;
+    roundingPolicyConfirmed: boolean;
+    fxDateConfirmed: boolean;
+    documentWaiverAuthorized: boolean;
+    documentWaiverReason: string;
+  }) => Promise<{
+    certificate?: import('../infrastructure/storage/workspace-store.ts').CertificateRecord;
+    eligibility?: import('../domain/types.ts').BackendApprovalEligibility;
+  }>;
   finalizeActiveCertificate: (
     udin: string
   ) => Promise<{ finalized: boolean; udin: string; finalizedAt: string }>;
@@ -241,7 +255,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         ...prev,
         auditTrail: appendAudit(prev, event),
       }));
-      if (accessMode === 'authenticated') {
+      if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
         void workspaceApi.appendAuditLog(event).catch(() => {
           // Non-blocking audit log append
         });
@@ -296,7 +310,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       });
 
-      if (accessMode === 'authenticated') {
+      if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
         void workspaceApi
           .upsertClient({
             id: savedProfile.id,
@@ -364,7 +378,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         resetDraft('entry');
       }
 
-      if (accessMode === 'authenticated') {
+      if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
         void workspaceApi
           .deleteClient(clientId)
           .then(() => setSyncError(null))
@@ -471,7 +485,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       });
 
-      if (accessMode === 'authenticated') {
+      if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
         const clientSyncPayload = {
           id: wizardState.clientId,
           displayName: clientDisplayName,
@@ -517,6 +531,43 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       accessMode,
       handleApiSyncError,
     ]
+  );
+
+  const approveActiveCertificate = useCallback(
+    async (payload: {
+      reviewedBy: string;
+      notes: string;
+      checklistConfirmed: boolean;
+      statutoryWordingStatus: 'not_reviewed' | 'changes_pending' | 'confirmed';
+      statutoryWordingConfirmed: boolean;
+      roundingPolicyConfirmed: boolean;
+      fxDateConfirmed: boolean;
+      documentWaiverAuthorized: boolean;
+      documentWaiverReason: string;
+    }) => {
+      if (wizardState.lifecycleStatus === 'exported' || wizardState.isExported) {
+        throw new Error(
+          'Exported certificate is finalized and cannot be approved again. Request a correction to open a new draft version.'
+        );
+      }
+      if (accessMode === 'authenticated') {
+        const res = await workspaceApi.approveCertificate(wizardState.certificateId, payload);
+        loadDraftSnapshot(res.certificate.snapshot);
+        setWorkspace((prev) => {
+          const existsCert = prev.certificates.some((c) => c.id === res.certificate.id);
+          return {
+            ...prev,
+            certificates: existsCert
+              ? prev.certificates.map((c) => (c.id === res.certificate.id ? res.certificate : c))
+              : [res.certificate, ...prev.certificates],
+          };
+        });
+        setSyncError(null);
+        return { certificate: res.certificate, eligibility: res.eligibility };
+      }
+      return {};
+    },
+    [wizardState.lifecycleStatus, wizardState.isExported, wizardState.certificateId, accessMode, loadDraftSnapshot]
   );
 
   const finalizeActiveCertificate = useCallback(
@@ -573,7 +624,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       const certTitle = `${clientDisplayName} — ${wizardState.certificateType === 'student_visa' ? 'Student Financial Capacity' : 'Tourist Net Worth'}`;
 
       let finalizedAt = new Date().toISOString();
-      if (accessMode === 'authenticated') {
+      if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
         await workspaceApi.upsertClient({
           id: wizardState.clientId,
           displayName: clientDisplayName,
@@ -662,7 +713,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         setActiveSection('certificates');
         return;
       }
-      if (accessMode === 'authenticated') {
+      if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
         void workspaceApi
           .getCertificate(certificateId)
           .then((res) => {
@@ -785,7 +836,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         resetDraft('entry');
       }
 
-      if (accessMode === 'authenticated') {
+      if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
         void workspaceApi
           .deleteCertificate(certificateId)
           .then(() => setSyncError(null))
@@ -829,7 +880,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         mimeType = params.file.type || 'application/octet-stream';
         fileSizeBytes = params.file.size;
 
-        if (accessMode === 'authenticated') {
+        if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
           try {
             // Ensure parent certificate exists in PostgreSQL before attaching S3 evidence
             const snap = getSerializableDraft();
@@ -1079,6 +1130,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       createOrUpdateClient,
       deleteClient,
       saveActiveCertificateToWorkspace,
+      approveActiveCertificate,
       finalizeActiveCertificate,
       openCertificateInWizard,
       createCertificateForClient,
@@ -1103,6 +1155,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       createOrUpdateClient,
       deleteClient,
       saveActiveCertificateToWorkspace,
+      approveActiveCertificate,
       finalizeActiveCertificate,
       openCertificateInWizard,
       createCertificateForClient,

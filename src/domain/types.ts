@@ -211,8 +211,59 @@ export interface CAReviewDecision {
   reviewedAt?: string;
   notes: string;
   checklistConfirmed: boolean;
+  statutoryWordingStatus?: 'not_reviewed' | 'changes_pending' | 'confirmed';
   statutoryWordingConfirmed?: boolean;
   roundingPolicyConfirmed?: boolean;
+  fxDateConfirmed?: boolean;
+  documentWaiverAuthorized?: boolean;
+  documentWaiverReason?: string;
+}
+
+export interface BackendApprovalEligibility {
+  eligible: boolean;
+  current_status: CertificateLifecycleStatus;
+  allowed_actions: string[];
+  blockers: Array<{ code: string; category: string; message: string }>;
+  warnings: Array<{ code: string; category: string; message: string }>;
+  required_confirmations: {
+    checklistConfirmed: boolean;
+    statutoryWordingStatus: 'not_reviewed' | 'changes_pending' | 'confirmed';
+    statutoryWordingConfirmed: boolean;
+    roundingPolicyConfirmed: boolean;
+    roundingPolicy: string;
+    fxDateStatus: 'aligned' | 'future_fx_pending_confirmation' | 'future_fx_confirmed';
+    fxDateConfirmed: boolean;
+    documentWaiverAuthorized: boolean;
+    documentWaiverReason: string;
+  };
+  rounding_summary: {
+    has_discrepancy: boolean;
+    displayed_rows_sum_fc: number;
+    converted_aggregate_fc: number;
+    discrepancy_delta_fc: number;
+    provisional_total_fc: number;
+    confirmed_total_fc: number | null;
+    policy: string;
+  };
+  fx_date_check: {
+    report_date: string;
+    fx_effective_date: string;
+    is_future_fx: boolean;
+    rule_mode: string;
+    confirmed: boolean;
+  };
+  supporting_documents: Array<{
+    annexureKey: string;
+    annexureLabel: string;
+    rowId: string;
+    label: string;
+    status: 'reviewed_by_ca' | 'uploaded_available' | 'missing' | 'waived';
+    documentCount: number;
+    waiverReason: string;
+  }>;
+  missing_document_count: number;
+  open_issues_count: number;
+  persisted_review_decision: Partial<CAReviewDecision>;
 }
 
 export interface AuditEvent {

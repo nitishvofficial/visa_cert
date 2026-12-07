@@ -367,6 +367,11 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
     const openIssuesCount = correctionIssues.filter(
       (i) => i.status === 'open' || i.status === 'in_progress'
     ).length;
+    const hasFutureFxDate = Boolean(
+      exchangeRateMeta.effectiveDate &&
+        caDetails.dateOfReport &&
+        exchangeRateMeta.effectiveDate > caDetails.dateOfReport
+    );
     const eligibility = evaluateApprovalEligibility({
       certificateType,
       caDetails,
@@ -378,6 +383,7 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       roundingDiscrepancy: engineReport.summary.roundingDiscrepancy,
       review: reviewDecision,
       openCorrectionIssuesCount: openIssuesCount,
+      hasFutureFxDate,
     });
     return determineCertificateStatus({
       isDataComplete: eligibility.isDataComplete,
@@ -387,11 +393,13 @@ export const WizardProvider: React.FC<WizardProviderProps> = ({
       hasCorrectionRequest: reviewDecision.status === 'correction_requested',
       openCorrectionIssuesCount: openIssuesCount,
       hasRoundingDiscrepancy: engineReport.summary.roundingDiscrepancy?.hasDiscrepancy,
+      hasFutureFxDate,
     });
   }, [
     certificateType,
     caDetails,
     currencyDetails,
+    exchangeRateMeta.effectiveDate,
     studentClientDetails,
     touristClientDetails,
     engineReport.summary.totalAssetsINR,

@@ -159,8 +159,12 @@ def test_correction_versioning_issues_approval_invalidation_and_isolation():
             "reviewedBy": "CA Alpha",
             "notes": "Verified",
             "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
             "statutoryWordingConfirmed": True,
             "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Originals verified in CA office",
         },
     )
     assert app_res.status_code == 200
@@ -239,8 +243,12 @@ def test_correction_versioning_issues_approval_invalidation_and_isolation():
             "reviewedBy": "CA Alpha",
             "notes": "Re-approved after v2 correction",
             "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
             "statutoryWordingConfirmed": True,
             "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Originals verified in CA office",
         },
     )
     assert reapprove.status_code == 200
@@ -331,8 +339,12 @@ def test_backend_rounding_discrepancy_consistency_and_approval_gate():
             "reviewedBy": "CA Alpha",
             "notes": "Approve without rounding confirmation",
             "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
             "statutoryWordingConfirmed": True,
             "roundingPolicyConfirmed": False,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Originals verified in CA office",
         },
     )
     assert blocked.status_code == 400
@@ -345,8 +357,12 @@ def test_backend_rounding_discrepancy_consistency_and_approval_gate():
             "reviewedBy": "CA Alpha",
             "notes": "Approach B confirmed",
             "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
             "statutoryWordingConfirmed": True,
             "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Originals verified in CA office",
         },
     )
     assert ok.status_code == 200
@@ -392,8 +408,7 @@ def test_export_eligibility_gate_client_cascade_and_multi_cert_isolation():
     blocker_codes = {b["code"] for b in gate["mandatoryBlockers"]}
     assert "CERT_NOT_CA_APPROVED" in blocker_codes
     assert "UNRES-NOTE-001" in blocker_codes
-    assert len(gate["optionalDocumentsNotice"]) >= 1
-    assert "OPTIONAL_SUPPORTING_DOCS" not in blocker_codes
+    assert "MISSING_SUPPORTING_DOCUMENTS" in blocker_codes
 
     # Multi-cert isolation: cert-1fc1e7f9 and cert-17c9dd08 keep distinct snapshots and clientIds
     c1 = client.get("/api/certificates/cert-1fc1e7f9").json()["certificate"]
@@ -413,3 +428,168 @@ def test_export_eligibility_gate_client_cascade_and_multi_cert_isolation():
     assert del_res.status_code == 200
     assert client.get("/api/certificates/cert-1fc1e7f9").status_code == 404
     assert client.get("/api/certificates/cert-17c9dd08").status_code == 200
+
+
+def test_end_to_end_authoritative_approval_lifecycle_and_blockers():
+    app, active_user, user_a, user_b = _make_test_app()
+    client = TestClient(app)
+
+    snap = _sample_snapshot(bank_inr=1500000, rate=84.5)
+    snap["caDetails"] = {"dateOfReport": "2026-12-01", "udin": ""}
+    snap["exchangeRateMeta"] = {"effectiveDate": "2026-12-02", "source": "RBI"}
+
+    put_res = client.put(
+        "/api/certificates/cert-17c9dd08",
+        json={
+            "clientId": "cli-17c9",
+            "title": "Aarav Kumar — Tourist Visa",
+            "certificateType": "tourist_visa",
+            "status": "generated",
+            "totalAssetsINR": 11000000,
+            "totalAssetsFC": 130177.51,
+            "currencyCode": "USD",
+            "currencySymbol": "$",
+            "snapshot": snap,
+        },
+    )
+    assert put_res.status_code == 200
+
+    # 1. Authoritative GET /approval-eligibility returns blockers for missing docs, wording, rounding, FX date
+    eval_res = client.get("/api/certificates/cert-17c9dd08/approval-eligibility")
+    assert eval_res.status_code == 200
+    eval_data = eval_res.json()
+    assert eval_data["eligible"] is False
+    assert eval_data["current_status"] == "generated"
+    blocker_codes = {b["code"] for b in eval_data["blockers"]}
+    assert "MISSING_SUPPORTING_DOCUMENTS" in blocker_codes
+    assert "UNRES-NOTE-001" in blocker_codes
+    assert "UNRES-ROUND-001" in blocker_codes
+    assert "FX_DATE_AFTER_REPORT_DATE" in blocker_codes
+    assert eval_data["rounding_summary"]["provisional_total_fc"] == 130177.51
+    assert eval_data["rounding_summary"]["confirmed_total_fc"] is None
+
+    # 2. Confirmation checkbox alone cannot override missing documents -> 400 & status unchanged
+    bad_docs = client.post(
+        "/api/certificates/cert-17c9dd08/approve",
+        json={
+            "reviewedBy": "CA. Nitesh",
+            "notes": "Trying without doc waiver",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": False,
+            "documentWaiverReason": "",
+        },
+    )
+    assert bad_docs.status_code == 400
+    assert any(b["code"] == "MISSING_SUPPORTING_DOCUMENTS" for b in bad_docs.json()["blockers"])
+    assert client.get("/api/certificates/cert-17c9dd08").json()["certificate"]["status"] == "generated"
+
+    # 3. Pending statutory wording ('changes_pending') blocks approval -> 400
+    bad_wording = client.post(
+        "/api/certificates/cert-17c9dd08/approve",
+        json={
+            "reviewedBy": "CA. Nitesh",
+            "notes": "Wording still pending",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "changes_pending",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Physical originals verified",
+        },
+    )
+    assert bad_wording.status_code == 400
+    assert any(b["code"] == "UNRES-NOTE-001" for b in bad_wording.json()["blockers"])
+
+    # 4. Unconfirmed future FX date (2026-12-02 > 2026-12-01) blocks approval & never mutates dates -> 400
+    bad_fx = client.post(
+        "/api/certificates/cert-17c9dd08/approve",
+        json={
+            "reviewedBy": "CA. Nitesh",
+            "notes": "FX not confirmed",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": False,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Physical originals verified",
+        },
+    )
+    assert bad_fx.status_code == 400
+    assert any(b["code"] == "FX_DATE_AFTER_REPORT_DATE" for b in bad_fx.json()["blockers"])
+
+    # 5. Valid explicit CA approval succeeds transactionally and clears persisted blockers
+    ok_res = client.post(
+        "/api/certificates/cert-17c9dd08/approve",
+        json={
+            "reviewedBy": "CA. Nitesh",
+            "notes": "All checks verified",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Physical originals verified",
+        },
+    )
+    assert ok_res.status_code == 200
+    ok_body = ok_res.json()
+    assert ok_body["certificate"]["status"] == "approved"
+    assert ok_body["eligibility"]["rounding_summary"]["confirmed_total_fc"] == 130177.51
+    assert ok_body["certificate"]["snapshot"]["caDetails"]["dateOfReport"] == "2026-12-01"
+    assert ok_body["certificate"]["snapshot"]["exchangeRateMeta"]["effectiveDate"] == "2026-12-02"
+
+    # 6. Repeated approval returns 409 and does NOT create duplicate CA_APPROVE audit events
+    dup_res = client.post(
+        "/api/certificates/cert-17c9dd08/approve",
+        json={
+            "reviewedBy": "CA. Nitesh",
+            "notes": "Duplicate click",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Physical originals verified",
+        },
+    )
+    assert dup_res.status_code == 409
+    audit_rows = client.get("/api/workspace").json()["auditTrail"]
+    ca_approve_events = [a for a in audit_rows if a["action"] == "CA_APPROVE" and a["entityId"] == "cert-17c9dd08"]
+    assert len(ca_approve_events) == 1
+
+    # 7. Final export remains separately gated by UDIN
+    no_udin_gate = client.post("/api/certificates/cert-17c9dd08/export-eligibility", json={"udin": ""}).json()
+    assert no_udin_gate["allowed"] is False
+
+    fin_res = client.post("/api/certificates/cert-17c9dd08/finalize", json={"udin": "26123456AAAA123456"})
+    assert fin_res.status_code == 200
+    assert fin_res.json()["certificate"]["status"] == "exported"
+
+    # 8. Exported certificate cannot be approved again (409) or overwritten via PUT (409)
+    re_approve_exported = client.post(
+        "/api/certificates/cert-17c9dd08/approve",
+        json={
+            "reviewedBy": "CA. Nitesh",
+            "notes": "Attempt on exported",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": True,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Physical originals verified",
+        },
+    )
+    assert re_approve_exported.status_code == 409
+
+    # 9. Cross-tenant isolation -> 404
+    active_user["current"] = user_b
+    assert client.get("/api/certificates/cert-17c9dd08/approval-eligibility").status_code == 404

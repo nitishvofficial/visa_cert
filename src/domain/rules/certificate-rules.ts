@@ -96,6 +96,7 @@ export function evaluateApprovalEligibility(params: {
   roundingDiscrepancy?: RoundingDiscrepancyInfo;
   review?: CAReviewDecision;
   openCorrectionIssuesCount?: number;
+  hasFutureFxDate?: boolean;
 }): ApprovalEligibilityResult {
   const validationIssues: string[] = [];
 
@@ -128,6 +129,12 @@ export function evaluateApprovalEligibility(params: {
   if (params.roundingDiscrepancy?.hasDiscrepancy && params.review?.roundingPolicyConfirmed !== true) {
     blockingCalculationIssues.push(
       `Unresolved subtotal rounding discrepancy (UNRES-ROUND-001): row sum differs from aggregate total by ${params.roundingDiscrepancy.currencySymbol}${params.roundingDiscrepancy.discrepancyDeltaFC.toFixed(2)} ${params.roundingDiscrepancy.currencyCode}. Confirm the rounding policy before CA approval.`
+    );
+  }
+
+  if (params.hasFutureFxDate && params.review?.fxDateConfirmed !== true) {
+    blockingCalculationIssues.push(
+      'FX effective date is later than Certificate Report Date. Explicit CA FX-date confirmation is required before approval.'
     );
   }
 
@@ -249,6 +256,7 @@ export function determineCertificateStatus(params: {
   hasCorrectionRequest?: boolean;
   openCorrectionIssuesCount?: number;
   hasRoundingDiscrepancy?: boolean;
+  hasFutureFxDate?: boolean;
 }): CertificateLifecycleStatus {
   if (params.hasCorrectionRequest || (params.openCorrectionIssuesCount ?? 0) > 0) {
     return 'correction_required';
@@ -256,7 +264,8 @@ export function determineCertificateStatus(params: {
   const hasCompleteCaConfirmations =
     params.review.checklistConfirmed === true &&
     params.review.statutoryWordingConfirmed === true &&
-    (!params.hasRoundingDiscrepancy || params.review.roundingPolicyConfirmed === true);
+    (!params.hasRoundingDiscrepancy || params.review.roundingPolicyConfirmed === true) &&
+    (!params.hasFutureFxDate || params.review.fxDateConfirmed === true);
 
   if (params.review.status === 'approved' && params.isDataComplete) {
     if (!hasCompleteCaConfirmations) {

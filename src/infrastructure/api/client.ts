@@ -208,6 +208,31 @@ export const workspaceApi = {
         method: 'DELETE',
       }
     ),
+  getApprovalEligibility: (certificateId: string) =>
+    apiRequest<import('../../domain/types.ts').BackendApprovalEligibility>(
+      `/api/certificates/${encodeURIComponent(certificateId)}/approval-eligibility`
+    ),
+  approveCertificate: (
+    certificateId: string,
+    payload: {
+      reviewedBy: string;
+      notes: string;
+      checklistConfirmed: boolean;
+      statutoryWordingStatus: 'not_reviewed' | 'changes_pending' | 'confirmed';
+      statutoryWordingConfirmed: boolean;
+      roundingPolicyConfirmed: boolean;
+      fxDateConfirmed: boolean;
+      documentWaiverAuthorized: boolean;
+      documentWaiverReason: string;
+    }
+  ) =>
+    apiRequest<{
+      certificate: CertificateRecord;
+      eligibility: import('../../domain/types.ts').BackendApprovalEligibility;
+    }>(`/api/certificates/${encodeURIComponent(certificateId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   checkExportEligibility: (certificateId: string, udin?: string) =>
     apiRequest<{
       allowed: boolean;
@@ -331,19 +356,6 @@ export const workspaceApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  approveCertificate: (
-    certificateId: string,
-    payload: {
-      reviewedBy: string;
-      notes: string;
-      checklistConfirmed: boolean;
-      statutoryWordingConfirmed: boolean;
-    }
-  ) =>
-    apiRequest<{ certificate: CertificateRecord }>(
-      `/api/certificates/${encodeURIComponent(certificateId)}/approve`,
-      { method: 'POST', body: JSON.stringify(payload) }
-    ),
   getReferenceRate: (currencyCode: string) =>
     apiRequest<{
       currencyCode: string;
