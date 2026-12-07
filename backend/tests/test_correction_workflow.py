@@ -593,3 +593,120 @@ def test_end_to_end_authoritative_approval_lifecycle_and_blockers():
     # 9. Cross-tenant isolation -> 404
     active_user["current"] = user_b
     assert client.get("/api/certificates/cert-17c9dd08/approval-eligibility").status_code == 404
+
+
+def test_review_notes_persistence_refresh_and_waiver_rules():
+    app, active_user, user_a, user_b = _make_test_app()
+    client = TestClient(app)
+
+    snap = _sample_snapshot(bank_inr=1500000, rate=84.5)
+    snap["caDetails"] = {"caName": "CA. Profile Name", "dateOfReport": "2026-12-07", "udin": ""}
+    snap["exchangeRateMeta"] = {"effectiveDate": "2026-12-07", "source": "RBI"}
+
+    put_res = client.put(
+        "/api/certificates/cert-14b5d4cd",
+        json={
+            "clientId": "cli-14b5",
+            "title": "Venkata Suresh Rao — Tourist Visa",
+            "certificateType": "tourist_visa",
+            "status": "data_complete",
+            "totalAssetsINR": 11000000,
+            "totalAssetsFC": 130177.51,
+            "currencyCode": "USD",
+            "currencySymbol": "$",
+            "snapshot": snap,
+        },
+    )
+    assert put_res.status_code == 200
+
+    # 1. Before saving review notes, caDetails.caName does NOT satisfy REVIEWER_NAME_REQUIRED
+    initial_eval = client.get("/api/certificates/cert-14b5d4cd/approval-eligibility").json()
+    initial_codes = {b["code"] for b in initial_eval["blockers"]}
+    assert "REVIEWER_NAME_REQUIRED" in initial_codes
+    assert "CHECKLIST_UNCONFIRMED" in initial_codes
+    assert "MISSING_SUPPORTING_DOCUMENTS" in initial_codes
+    assert "UNRES-NOTE-001" in initial_codes
+    assert "UNRES-ROUND-001" in initial_codes
+
+    # 2. Save review notes with populated reviewer name, checklist, wording, and rounding (without doc waiver)
+    save_notes = client.post(
+        "/api/certificates/cert-14b5d4cd/review-notes",
+        json={
+            "reviewedBy": "CA. Nitesh Tiwari",
+            "notes": "Verified calculations and rounding",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": False,
+            "documentWaiverAuthorized": False,
+            "documentWaiverReason": "",
+        },
+    )
+    assert save_notes.status_code == 200
+    body = save_notes.json()
+    assert body["certificate"]["status"] == "data_complete"
+    elig = body["eligibility"]
+    assert elig["required_confirmations"]["checklistConfirmed"] is True
+    assert elig["required_confirmations"]["statutoryWordingConfirmed"] is True
+    assert elig["required_confirmations"]["roundingPolicyConfirmed"] is True
+    remaining_codes = {b["code"] for b in elig["blockers"]}
+    assert "REVIEWER_NAME_REQUIRED" not in remaining_codes
+    assert "CHECKLIST_UNCONFIRMED" not in remaining_codes
+    assert "UNRES-NOTE-001" not in remaining_codes
+    assert "UNRES-ROUND-001" not in remaining_codes
+    # Missing documents MUST remain a blocker!
+    assert "MISSING_SUPPORTING_DOCUMENTS" in remaining_codes
+
+    # 3. Simulated page refresh: re-fetching certificate & approval-eligibility preserves saved state
+    refetched_cert = client.get("/api/certificates/cert-14b5d4cd").json()["certificate"]
+    assert refetched_cert["snapshot"]["reviewDecision"]["reviewedBy"] == "CA. Nitesh Tiwari"
+    assert refetched_cert["snapshot"]["reviewDecision"]["checklistConfirmed"] is True
+    refetched_eval = client.get("/api/certificates/cert-14b5d4cd/approval-eligibility").json()
+    assert refetched_eval["persisted_review_decision"]["reviewedBy"] == "CA. Nitesh Tiwari"
+    assert refetched_eval["required_confirmations"]["checklistConfirmed"] is True
+
+    # 4. Empty reviewer name or short waiver reason is rejected by /approve
+    empty_reviewer = client.post(
+        "/api/certificates/cert-14b5d4cd/approve",
+        json={
+            "reviewedBy": "   ",
+            "notes": "Empty name",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": False,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "Originals verified",
+        },
+    )
+    assert empty_reviewer.status_code == 400
+    assert any(b["code"] == "REVIEWER_NAME_REQUIRED" for b in empty_reviewer.json()["blockers"])
+
+    short_waiver = client.post(
+        "/api/certificates/cert-14b5d4cd/approve",
+        json={
+            "reviewedBy": "CA. Nitesh Tiwari",
+            "notes": "Short waiver reason",
+            "checklistConfirmed": True,
+            "statutoryWordingStatus": "confirmed",
+            "statutoryWordingConfirmed": True,
+            "roundingPolicyConfirmed": True,
+            "fxDateConfirmed": False,
+            "documentWaiverAuthorized": True,
+            "documentWaiverReason": "ok",
+        },
+    )
+    assert short_waiver.status_code == 400
+    assert any(b["code"] == "MISSING_SUPPORTING_DOCUMENTS" for b in short_waiver.json()["blockers"])
+
+    # 5. Another tenant cannot modify review notes or approve -> 404
+    active_user["current"] = user_b
+    assert (
+        client.post(
+            "/api/certificates/cert-14b5d4cd/review-notes",
+            json={"reviewedBy": "Attacker", "notes": "Hijack"},
+        ).status_code
+        == 404
+    )

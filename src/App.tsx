@@ -71,6 +71,17 @@ const AuthenticatedApp: React.FC = () => {
     }
   }, [callbackState.status, callbackState.targetMode]);
 
+  // Redirect away from unauthenticated routes (/signup, /login, /auth, /reset) once session is active
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (accessMode === 'authenticated' || accessMode === 'guest') {
+      const path = window.location.pathname.toLowerCase();
+      if (path === '/signup' || path === '/login' || path === '/auth' || path === '/reset') {
+        window.history.replaceState(null, '', '/');
+      }
+    }
+  }, [accessMode]);
+
   // Keep browser Back/Forward navigation synchronized between public landing & auth routes
   useEffect(() => {
     if (typeof window === 'undefined') return;

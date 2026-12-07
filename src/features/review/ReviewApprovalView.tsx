@@ -30,13 +30,14 @@ export const ReviewApprovalView: React.FC = () => {
   const {
     workspace,
     saveActiveCertificateToWorkspace,
+    saveActiveReviewNotes,
     approveActiveCertificate,
     recordAuditEvent,
     setActiveSection,
   } = useWorkspace();
 
   const [reviewerName, setReviewerName] = useState(
-    state.reviewDecision.reviewedBy || state.caDetails.caName || ''
+    state.reviewDecision.reviewedBy || ''
   );
   const [notes, setNotes] = useState(state.reviewDecision.notes || '');
   const [checklistConfirmed, setChecklistConfirmed] = useState(
@@ -64,6 +65,7 @@ export const ReviewApprovalView: React.FC = () => {
   const [backendEligibility, setBackendEligibility] =
     useState<BackendApprovalEligibility | null>(null);
   const [loadingEligibility, setLoadingEligibility] = useState(false);
+  const [isSavingNotes, setIsSavingNotes] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -86,7 +88,7 @@ export const ReviewApprovalView: React.FC = () => {
   }, [refreshBackendEligibility, state.lifecycleStatus]);
 
   useEffect(() => {
-    setReviewerName(state.reviewDecision.reviewedBy || state.caDetails.caName || '');
+    setReviewerName(state.reviewDecision.reviewedBy || '');
     setNotes(state.reviewDecision.notes || '');
     setChecklistConfirmed(Boolean(state.reviewDecision.checklistConfirmed));
     setStatutoryWordingStatus(
@@ -97,7 +99,7 @@ export const ReviewApprovalView: React.FC = () => {
     setFxDateConfirmed(Boolean(state.reviewDecision.fxDateConfirmed));
     setDocumentWaiverAuthorized(Boolean(state.reviewDecision.documentWaiverAuthorized));
     setDocumentWaiverReason(state.reviewDecision.documentWaiverReason || '');
-  }, [state.certificateId, state.reviewDecision, state.caDetails.caName]);
+  }, [state.certificateId, state.reviewDecision]);
 
   const effectiveStatus = backendEligibility?.current_status || state.lifecycleStatus;
   const isExportedLocked = effectiveStatus === 'exported' || state.isExported || state.isFinalized;
@@ -166,16 +168,25 @@ export const ReviewApprovalView: React.FC = () => {
       ? state.summary.totalAssetsFC
       : null;
 
-  const handleSaveNotes = () => {
+  const persistedReviewerName = String(
+    backendEligibility?.persisted_review_decision?.reviewedBy ?? state.reviewDecision.reviewedBy ?? ''
+  ).trim();
+  const persistedChecklistConfirmed =
+    backendEligibility?.required_confirmations.checklistConfirmed ??
+    Boolean(state.reviewDecision.checklistConfirmed);
+
+  const handleSaveNotes = async () => {
+    if (isSavingNotes || isSubmitting) return;
     setErrorBanner(null);
+    setFeedbackBanner(null);
     if (isExportedLocked) {
       setErrorBanner('Exported certificate is finalized. Request a correction to edit or review a new version.');
       return;
     }
-    submitCAReviewDecision({
-      ...state.reviewDecision,
+
+    const payload = {
       reviewedBy: reviewerName.trim(),
-      notes,
+      notes: notes.trim(),
       checklistConfirmed,
       statutoryWordingStatus,
       statutoryWordingConfirmed: statutoryWordingStatus === 'confirmed',
@@ -183,9 +194,33 @@ export const ReviewApprovalView: React.FC = () => {
       fxDateConfirmed,
       documentWaiverAuthorized,
       documentWaiverReason: documentWaiverReason.trim(),
-    });
-    saveActiveCertificateToWorkspace(reviewerName.trim() || undefined);
-    setFeedbackBanner('Review notes saved to workspace.');
+    };
+
+    setIsSavingNotes(true);
+    try {
+      if (accessMode === 'authenticated') {
+        const res = await saveActiveReviewNotes(payload);
+        if (res.eligibility) {
+          setBackendEligibility(res.eligibility);
+        } else {
+          await refreshBackendEligibility();
+        }
+        setFeedbackBanner('Review notes and checklist confirmations persisted to server.');
+      } else {
+        submitCAReviewDecision({
+          ...state.reviewDecision,
+          ...payload,
+        });
+        saveActiveCertificateToWorkspace(payload.reviewedBy || undefined);
+        setFeedbackBanner('Review notes saved to session workspace.');
+      }
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Failed to persist review notes to server.'
+      );
+    } finally {
+      setIsSavingNotes(false);
+    }
   };
 
   const handleRequestCorrection = () => {
@@ -517,9 +552,25 @@ export const ReviewApprovalView: React.FC = () => {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[#1D1D1F]" htmlFor="revName">
-                Reviewing Chartered Accountant Name *
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-[#1D1D1F]" htmlFor="revName">
+                  Reviewing Chartered Accountant Name *
+                </label>
+                <div className="flex items-center gap-2">
+                  {!isExportedLocked && !reviewerName.trim() && state.caDetails.caName.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setReviewerName(state.caDetails.caName.trim())}
+                      className="text-[11px] text-[#0071E3] hover:underline font-medium"
+                    >
+                      Use CA Profile ({state.caDetails.caName.trim()})
+                    </button>
+                  )}
+                  <Badge variant={persistedReviewerName && persistedReviewerName === reviewerName.trim() ? 'emerald' : 'amber'}>
+                    {persistedReviewerName && persistedReviewerName === reviewerName.trim() ? 'Persisted' : 'Not saved yet'}
+                  </Badge>
+                </div>
+              </div>
               <Input
                 id="revName"
                 value={reviewerName}
@@ -544,17 +595,22 @@ export const ReviewApprovalView: React.FC = () => {
               />
             </div>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-[12px] bg-[#F5F5F7] border border-[#E5E5EA] text-xs text-[#1D1D1F] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={checklistConfirmed}
-                disabled={isExportedLocked}
-                onChange={(e) => setChecklistConfirmed(e.target.checked)}
-                className="mt-0.5 accent-[#0071E3]"
-              />
-              <span>
-                I confirm that I have reviewed the annexure calculations, exchange rate basis, and certificate disclosures. (Does not waive missing documents.)
+            <label className="flex items-start justify-between gap-2.5 p-3 rounded-[12px] bg-[#F5F5F7] border border-[#E5E5EA] text-xs text-[#1D1D1F] cursor-pointer">
+              <span className="flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={checklistConfirmed}
+                  disabled={isExportedLocked}
+                  onChange={(e) => setChecklistConfirmed(e.target.checked)}
+                  className="mt-0.5 accent-[#0071E3]"
+                />
+                <span>
+                  I confirm that I have reviewed the annexure calculations, exchange rate basis, and certificate disclosures. (Does not waive missing documents.)
+                </span>
               </span>
+              <Badge variant={persistedChecklistConfirmed && checklistConfirmed ? 'emerald' : 'amber'}>
+                {persistedChecklistConfirmed && checklistConfirmed ? 'Persisted' : 'Unsaved'}
+              </Badge>
             </label>
 
             {missingDocumentCount > 0 && (
@@ -680,8 +736,14 @@ export const ReviewApprovalView: React.FC = () => {
 
             <div className="flex flex-wrap gap-2.5 pt-1">
               {!isExportedLocked && (
-                <Button type="button" variant="outline" size="sm" onClick={handleSaveNotes}>
-                  Save Review Notes
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isSavingNotes || isSubmitting}
+                  onClick={() => void handleSaveNotes()}
+                >
+                  {isSavingNotes ? 'Saving...' : 'Save Review Notes'}
                 </Button>
               )}
               <Button type="button" variant="destructive" size="sm" onClick={handleRequestCorrection}>

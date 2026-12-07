@@ -212,6 +212,27 @@ export const workspaceApi = {
     apiRequest<import('../../domain/types.ts').BackendApprovalEligibility>(
       `/api/certificates/${encodeURIComponent(certificateId)}/approval-eligibility`
     ),
+  saveReviewNotes: (
+    certificateId: string,
+    payload: {
+      reviewedBy: string;
+      notes: string;
+      checklistConfirmed: boolean;
+      statutoryWordingStatus: 'not_reviewed' | 'changes_pending' | 'confirmed';
+      statutoryWordingConfirmed: boolean;
+      roundingPolicyConfirmed: boolean;
+      fxDateConfirmed: boolean;
+      documentWaiverAuthorized: boolean;
+      documentWaiverReason: string;
+    }
+  ) =>
+    apiRequest<{
+      certificate: CertificateRecord;
+      eligibility: import('../../domain/types.ts').BackendApprovalEligibility;
+    }>(`/api/certificates/${encodeURIComponent(certificateId)}/review-notes`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   approveCertificate: (
     certificateId: string,
     payload: {

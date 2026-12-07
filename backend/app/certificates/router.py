@@ -97,6 +97,18 @@ class SaveCorrectionRequest(BaseModel):
     resolvedIssueIds: list[str] = Field(default_factory=list)
 
 
+class SaveReviewNotesRequest(BaseModel):
+    reviewedBy: str = Field(default="", max_length=150)
+    notes: str = Field(default="", max_length=2000)
+    checklistConfirmed: bool = False
+    statutoryWordingStatus: Literal["not_reviewed", "changes_pending", "confirmed"] = "changes_pending"
+    statutoryWordingConfirmed: bool = False
+    roundingPolicyConfirmed: bool = False
+    fxDateConfirmed: bool = False
+    documentWaiverAuthorized: bool = False
+    documentWaiverReason: str = Field(default="", max_length=500)
+
+
 class ApproveCertificateRequest(BaseModel):
     reviewedBy: str = Field(min_length=1, max_length=150)
     notes: str = Field(default="", max_length=2000)
@@ -1057,6 +1069,53 @@ def save_certificate_correction(
         "changedFields": diff_entries,
         "approvalInvalidated": has_material_change,
     }
+
+
+@router.post("/api/certificates/{cert_id}/review-notes")
+def save_certificate_review_notes(
+    cert_id: str,
+    body: SaveReviewNotesRequest,
+    user: AuthenticatedSupabaseUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Any:
+    """Persist CA review notes and draft confirmation flags transactionally without granting approval."""
+    cert = _get_owned_cert(db, user.id, cert_id)
+    if cert.status == "exported":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Exported certificate is finalized and immutable. Request a correction to edit.",
+        )
+    if cert.status == "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Approved certificate review cannot be overwritten here. Request a correction to edit.",
+        )
+
+    snapshot = dict(cert.snapshot_json or {})
+    prev_review = dict(snapshot.get("reviewDecision") or {}) if isinstance(snapshot.get("reviewDecision"), dict) else {}
+    preserved_status = "correction_requested" if prev_review.get("status") == "correction_requested" else "pending"
+    statutory_confirmed = bool(body.statutoryWordingConfirmed and body.statutoryWordingStatus == "confirmed")
+
+    snapshot["reviewDecision"] = {
+        "status": preserved_status,
+        "reviewedBy": body.reviewedBy.strip(),
+        "reviewedAt": prev_review.get("reviewedAt"),
+        "notes": body.notes.strip(),
+        "checklistConfirmed": bool(body.checklistConfirmed),
+        "statutoryWordingStatus": body.statutoryWordingStatus,
+        "statutoryWordingConfirmed": statutory_confirmed,
+        "roundingPolicyConfirmed": bool(body.roundingPolicyConfirmed),
+        "fxDateConfirmed": bool(body.fxDateConfirmed),
+        "documentWaiverAuthorized": bool(body.documentWaiverAuthorized),
+        "documentWaiverReason": body.documentWaiverReason.strip(),
+    }
+    cert.snapshot_json = snapshot
+    db.commit()
+    db.refresh(cert)
+    client = db.get(Client, cert.client_id)
+    client_ext = client.external_client_key if client else str(cert.client_id)
+    updated_eval = evaluate_certificate_approval_eligibility(cert=cert, db=db, user_id=user.id)
+    return {"certificate": serialize_certificate(cert, client_ext), "eligibility": updated_eval}
 
 
 @router.post("/api/certificates/{cert_id}/approve")

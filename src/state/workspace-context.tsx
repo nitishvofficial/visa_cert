@@ -69,6 +69,20 @@ export interface WorkspaceContextValue {
   ) => ClientProfile;
   deleteClient: (clientId: string) => void;
   saveActiveCertificateToWorkspace: (actorName?: string) => CertificateRecord;
+  saveActiveReviewNotes: (payload: {
+    reviewedBy: string;
+    notes: string;
+    checklistConfirmed: boolean;
+    statutoryWordingStatus: 'not_reviewed' | 'changes_pending' | 'confirmed';
+    statutoryWordingConfirmed: boolean;
+    roundingPolicyConfirmed: boolean;
+    fxDateConfirmed: boolean;
+    documentWaiverAuthorized: boolean;
+    documentWaiverReason: string;
+  }) => Promise<{
+    certificate?: import('../infrastructure/storage/workspace-store.ts').CertificateRecord;
+    eligibility?: import('../domain/types.ts').BackendApprovalEligibility;
+  }>;
   approveActiveCertificate: (payload: {
     reviewedBy: string;
     notes: string;
@@ -531,6 +545,41 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       accessMode,
       handleApiSyncError,
     ]
+  );
+
+  const saveActiveReviewNotes = useCallback(
+    async (payload: {
+      reviewedBy: string;
+      notes: string;
+      checklistConfirmed: boolean;
+      statutoryWordingStatus: 'not_reviewed' | 'changes_pending' | 'confirmed';
+      statutoryWordingConfirmed: boolean;
+      roundingPolicyConfirmed: boolean;
+      fxDateConfirmed: boolean;
+      documentWaiverAuthorized: boolean;
+      documentWaiverReason: string;
+    }) => {
+      if (wizardState.lifecycleStatus === 'exported' || wizardState.isExported) {
+        throw new Error('Exported certificate is finalized and cannot be edited. Request a correction first.');
+      }
+      if (accessMode === 'authenticated') {
+        const res = await workspaceApi.saveReviewNotes(wizardState.certificateId, payload);
+        loadDraftSnapshot(res.certificate.snapshot);
+        setWorkspace((prev) => {
+          const existsCert = prev.certificates.some((c) => c.id === res.certificate.id);
+          return {
+            ...prev,
+            certificates: existsCert
+              ? prev.certificates.map((c) => (c.id === res.certificate.id ? res.certificate : c))
+              : [res.certificate, ...prev.certificates],
+          };
+        });
+        setSyncError(null);
+        return { certificate: res.certificate, eligibility: res.eligibility };
+      }
+      return {};
+    },
+    [wizardState.lifecycleStatus, wizardState.isExported, wizardState.certificateId, accessMode, loadDraftSnapshot]
   );
 
   const approveActiveCertificate = useCallback(
@@ -1130,6 +1179,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       createOrUpdateClient,
       deleteClient,
       saveActiveCertificateToWorkspace,
+      saveActiveReviewNotes,
       approveActiveCertificate,
       finalizeActiveCertificate,
       openCertificateInWizard,
@@ -1155,6 +1205,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       createOrUpdateClient,
       deleteClient,
       saveActiveCertificateToWorkspace,
+      saveActiveReviewNotes,
       approveActiveCertificate,
       finalizeActiveCertificate,
       openCertificateInWizard,
