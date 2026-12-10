@@ -30,8 +30,18 @@ describe('Suite 7: Central Financial Engine, Ownership & Lifecycle Gates', () =>
     assert.equal(half.isValidOwnership, true);
     assert.equal(half.effectiveINR.toNumber(), 625000.5);
 
+    const tinyValid = calculateOwnershipAdjustedINR(1000000, 0.01);
+    assert.equal(tinyValid.isValidOwnership, true);
+    assert.equal(tinyValid.effectiveINR.toNumber(), 100);
+
     const invalidZero = calculateOwnershipAdjustedINR(500000, 0);
     assert.equal(invalidZero.isValidOwnership, false);
+
+    const invalidNeg = calculateOwnershipAdjustedINR(500000, -1);
+    assert.equal(invalidNeg.isValidOwnership, false);
+
+    const invalidJustOver = calculateOwnershipAdjustedINR(500000, 100.01);
+    assert.equal(invalidJustOver.isValidOwnership, false);
 
     const invalidOver = calculateOwnershipAdjustedINR(500000, 150);
     assert.equal(invalidOver.isValidOwnership, false);

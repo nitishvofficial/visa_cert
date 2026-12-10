@@ -45,8 +45,8 @@ def compute_effective_inr(amount_inr: Decimal | float | int, ownership_pct: Deci
     pct = Decimal("100") if ownership_pct is None else Decimal(str(ownership_pct))
     if raw < 0:
         raise ValueError("Financial entry INR amount cannot be negative.")
-    if pct < 0 or pct > 100:
-        raise ValueError("Ownership percentage must be between 0 and 100.")
+    if pct <= 0 or pct > 100:
+        raise ValueError("Ownership percentage must be greater than 0 and at most 100.")
     return round_half_up_2dp(raw * pct / Decimal("100"))
 
 

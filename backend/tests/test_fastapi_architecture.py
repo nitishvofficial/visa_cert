@@ -94,6 +94,13 @@ def test_decimal_financial_calculations_mirror_frontend_rules():
     assert eff == Decimal("4250000.00")
     assert convert_inr_to_fc(eff, Decimal("85")) == Decimal("50000.00")
 
+    # Ownership boundary parity with frontend (strictly 0 < ownershipPercentage <= 100)
+    assert compute_effective_inr(1000000, Decimal("0.01")) == Decimal("100.00")
+    assert compute_effective_inr(1000000, 100) == Decimal("1000000.00")
+    for invalid_pct in (0, -1, Decimal("-0.01"), Decimal("100.01"), 150):
+        with pytest.raises(ValueError, match="greater than 0 and at most 100"):
+            compute_effective_inr(1000000, invalid_pct)
+
     agg = aggregate_certificate_annexures(
         {
             "immovableProperties": [{"id": "p1", "propertyType": "Flat", "amountINR": 8500000, "ownershipPercentage": 100}],
