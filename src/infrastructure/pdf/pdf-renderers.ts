@@ -33,6 +33,12 @@ import {
   formatFC,
   formatINR,
 } from '../../domain/rules/certificate-rules.ts';
+import { calculateOwnershipAdjustedINR } from '../../domain/calculations/financial-engine.ts';
+
+function effectiveRowInr(amountINR: number, ownershipPercentage?: number): number {
+  const { effectiveINR } = calculateOwnershipAdjustedINR(amountINR, ownershipPercentage ?? 100);
+  return effectiveINR.toNumber();
+}
 
 function buildBaseCertificatePdfDefinition(
   ctx: CertificateRenderContext
@@ -152,7 +158,9 @@ function buildBaseCertificatePdfDefinition(
 
   // Summary of Sources of Funds Table
   content.push({
-    text: 'SUMMARY OF SOURCES OF FUNDS (CONFIRMED ASSETS)',
+    text: built.isProvisionalTotal
+      ? 'SUMMARY OF SOURCES OF FUNDS (PROVISIONAL ASSETS — PENDING CA CONFIRMATION)'
+      : 'SUMMARY OF SOURCES OF FUNDS (CONFIRMED ASSETS)',
     style: 'sectionHeading',
     margin: [0, 10, 0, 6],
   });
@@ -213,19 +221,24 @@ function buildBaseCertificatePdfDefinition(
     margin: [0, 0, 0, 10],
   });
 
-  // Rounding Discrepancy Warning (UNRES-ROUND-001)
-  if (summary.roundingDiscrepancy.hasDiscrepancy && summary.roundingDiscrepancy.warningMessage) {
-    const cleanWarn = summary.roundingDiscrepancy.warningMessage.replace(/^⚠️\s*/u, 'WARNING: ');
+  // Rounding Discrepancy Warning or Confirmed Disclosure (UNRES-ROUND-001)
+  if (summary.roundingDiscrepancy.hasDiscrepancy) {
     const rowSumLabel = `${sym}${formatFC(summary.roundingDiscrepancy.displayedRowsSumFC)}`;
     const aggLabel = `${sym}${formatFC(summary.roundingDiscrepancy.convertedAggregateFC)}`;
+    const deltaLabel = `${sym}${summary.roundingDiscrepancy.discrepancyDeltaFC.toFixed(2)}`;
+    const isConfirmed = Boolean(ctx.reviewDecision?.roundingPolicyConfirmed) && !built.isProvisionalTotal;
+    const cleanWarn = (summary.roundingDiscrepancy.warningMessage || '').replace(/^⚠️\s*/u, 'WARNING: ');
+
     content.push({
       table: {
         widths: ['*'],
         body: [
           [
             {
-              text: `${cleanWarn} (Policy: Aggregate Approach B = ${aggLabel} ${cc}; Row-level sum = ${rowSumLabel} ${cc}; Δ = ${sym}${summary.roundingDiscrepancy.discrepancyDeltaFC.toFixed(2)})`,
-              style: 'warningBoxText',
+              text: isConfirmed
+                ? `ROUNDING POLICY DISCLOSURE (CA-CONFIRMED APPROACH B): Aggregate INR divided by exchange rate rounded half-up to 2 decimal places = ${aggLabel} ${cc}; sum of individually rounded rows = ${rowSumLabel} ${cc}; disclosed rounding delta = ${deltaLabel}.`
+                : `${cleanWarn} (Policy: Aggregate Approach B = ${aggLabel} ${cc}; Row-level sum = ${rowSumLabel} ${cc}; Delta = ${deltaLabel})`,
+              style: isConfirmed ? 'metaNote' : 'warningBoxText',
             },
           ],
         ],
@@ -233,9 +246,9 @@ function buildBaseCertificatePdfDefinition(
       layout: {
         hLineWidth: () => 1,
         vLineWidth: () => 1,
-        hLineColor: () => '#d97706',
-        vLineColor: () => '#d97706',
-        fillColor: () => '#fffbeb',
+        hLineColor: () => (isConfirmed ? '#94a3b8' : '#d97706'),
+        vLineColor: () => (isConfirmed ? '#94a3b8' : '#d97706'),
+        fillColor: () => (isConfirmed ? '#f8fafc' : '#fffbeb'),
       },
       margin: [0, 0, 0, 8],
     });
@@ -414,17 +427,24 @@ function buildBaseCertificatePdfDefinition(
           pdfCell(`Amount (${cc})`, 'tableHeader', 'right'),
         ],
         ...(annexures.immovableProperties.length > 0
-          ? annexures.immovableProperties.map((r) => [
-              pdfCell(r.propertyType || '—', 'tableCell'),
-              pdfCell(r.measurement || '—', 'tableCell'),
-              pdfCell(r.address || '—', 'tableCell'),
-              pdfCell(
-                `${r.heldInNameOf || '—'}${r.relationshipWithApplicant ? ` (${r.relationshipWithApplicant})` : ''}${r.ownershipPercentage && r.ownershipPercentage < 100 ? ` — ${r.ownershipPercentage}%` : ''}`,
-                'tableCell'
-              ),
-              pdfCell(`Rs. ${formatINR(r.amountINR)}`, 'tableCellMono', 'right'),
-              pdfCell(`${sym}${formatFC(rowConvertedFC[r.id] ?? r.amountFC)}`, 'tableCellMono', 'right'),
-            ])
+          ? annexures.immovableProperties.map((r) => {
+              const effInr = effectiveRowInr(r.amountINR, r.ownershipPercentage);
+              const partialNote =
+                r.ownershipPercentage !== undefined && r.ownershipPercentage < 100
+                  ? ` — ${r.ownershipPercentage}% of Rs. ${formatINR(r.amountINR)}`
+                  : '';
+              return [
+                pdfCell(r.propertyType || '—', 'tableCell'),
+                pdfCell(r.measurement || '—', 'tableCell'),
+                pdfCell(r.address || '—', 'tableCell'),
+                pdfCell(
+                  `${r.heldInNameOf || '—'}${r.relationshipWithApplicant ? ` (${r.relationshipWithApplicant})` : ''}${partialNote}`,
+                  'tableCell'
+                ),
+                pdfCell(`Rs. ${formatINR(effInr)}`, 'tableCellMono', 'right'),
+                pdfCell(`${sym}${formatFC(rowConvertedFC[r.id] ?? r.amountFC)}`, 'tableCellMono', 'right'),
+              ];
+            })
           : [emptyTableRow(6)]),
       ],
     },
@@ -452,13 +472,20 @@ function buildBaseCertificatePdfDefinition(
           pdfCell(`Amount (${cc})`, 'tableHeader', 'right'),
         ],
         ...(annexures.bankBalances.length > 0
-          ? annexures.bankBalances.map((r) => [
-              pdfCell(r.accountType.replace('_', ' ').toUpperCase(), 'tableCell'),
-              pdfCell(r.bankName || '—', 'tableCell'),
-              pdfCell(r.accountNumber || '—', 'tableCellMono'),
-              pdfCell(`Rs. ${formatINR(r.amountINR)}`, 'tableCellMono', 'right'),
-              pdfCell(`${sym}${formatFC(rowConvertedFC[r.id] ?? r.amountFC)}`, 'tableCellMono', 'right'),
-            ])
+          ? annexures.bankBalances.map((r) => {
+              const effInr = effectiveRowInr(r.amountINR, r.ownershipPercentage);
+              const partialNote =
+                r.ownershipPercentage !== undefined && r.ownershipPercentage < 100
+                  ? ` (${r.ownershipPercentage}% of Rs. ${formatINR(r.amountINR)})`
+                  : '';
+              return [
+                pdfCell((r.accountType || 'bank_account').replace(/_/g, ' ').toUpperCase(), 'tableCell'),
+                pdfCell(`${r.bankName || '—'}${partialNote}`, 'tableCell'),
+                pdfCell(r.accountNumber || '—', 'tableCellMono'),
+                pdfCell(`Rs. ${formatINR(effInr)}`, 'tableCellMono', 'right'),
+                pdfCell(`${sym}${formatFC(rowConvertedFC[r.id] ?? r.amountFC)}`, 'tableCellMono', 'right'),
+              ];
+            })
           : [emptyTableRow(5)]),
       ],
     },
@@ -486,7 +513,7 @@ function buildBaseCertificatePdfDefinition(
         ],
         ...(annexures.annualIncomes.length > 0
           ? annexures.annualIncomes.map((r) => [
-              pdfCell(r.category.replace(/_/g, ' ').toUpperCase(), 'tableCell'),
+              pdfCell((r.category || 'other').replace(/_/g, ' ').toUpperCase(), 'tableCell'),
               pdfCell(r.earnedBy || r.description || '—', 'tableCell'),
               pdfCell(`Rs. ${formatINR(r.amountINR)}`, 'tableCellMono', 'right'),
               pdfCell(`${sym}${formatFC(rowConvertedFC[r.id] ?? r.amountFC)}`, 'tableCellMono', 'right'),
@@ -555,12 +582,19 @@ function buildBaseCertificatePdfDefinition(
           pdfCell(`Amount (${cc})`, 'tableHeader', 'right'),
         ],
         ...(annexures.familySavings.length > 0
-          ? annexures.familySavings.map((r) => [
-              pdfCell(r.category.replace(/_/g, ' ').toUpperCase(), 'tableCell'),
-              pdfCell(r.particulars || '—', 'tableCell'),
-              pdfCell(`Rs. ${formatINR(r.amountINR)}`, 'tableCellMono', 'right'),
-              pdfCell(`${sym}${formatFC(rowConvertedFC[r.id] ?? r.amountFC)}`, 'tableCellMono', 'right'),
-            ])
+          ? annexures.familySavings.map((r) => {
+              const effInr = effectiveRowInr(r.amountINR, r.ownershipPercentage);
+              const partialNote =
+                r.ownershipPercentage !== undefined && r.ownershipPercentage < 100
+                  ? ` (${r.ownershipPercentage}% of Rs. ${formatINR(r.amountINR)})`
+                  : '';
+              return [
+                pdfCell((r.category || 'other').replace(/_/g, ' ').toUpperCase(), 'tableCell'),
+                pdfCell(`${r.particulars || '—'}${partialNote}`, 'tableCell'),
+                pdfCell(`Rs. ${formatINR(effInr)}`, 'tableCellMono', 'right'),
+                pdfCell(`${sym}${formatFC(rowConvertedFC[r.id] ?? r.amountFC)}`, 'tableCellMono', 'right'),
+              ];
+            })
           : [emptyTableRow(4)]),
       ],
     },
@@ -688,37 +722,48 @@ export function renderCertificatePdfDefinition(
     : TouristVisaCertificateRenderer(ctx);
 }
 
+type InitializedPdfMake = {
+  addVirtualFileSystem?: (vfs: Record<string, string>) => void;
+  vfs?: Record<string, string>;
+  createPdf: (def: TDocumentDefinitions) => {
+    download: (filename: string) => void;
+    getBuffer: () => Promise<Uint8Array>;
+  };
+};
+
+let cachedPdfMakePromise: Promise<InitializedPdfMake> | null = null;
+
+async function getInitializedPdfMake(): Promise<InitializedPdfMake> {
+  if (!cachedPdfMakePromise) {
+    cachedPdfMakePromise = (async () => {
+      const [pdfMakeMod, vfsFontsMod] = await Promise.all([
+        import('pdfmake/build/pdfmake.js'),
+        import('pdfmake/build/vfs_fonts.js'),
+      ]);
+      const pdfMake = (pdfMakeMod.default || pdfMakeMod) as unknown as InitializedPdfMake;
+      const vfs =
+        (vfsFontsMod as unknown as { default?: Record<string, string>; vfs?: Record<string, string> })
+          .default ||
+        (vfsFontsMod as unknown as { vfs?: Record<string, string> }).vfs ||
+        (vfsFontsMod as unknown as Record<string, string>);
+      if (typeof pdfMake.addVirtualFileSystem === 'function') {
+        pdfMake.addVirtualFileSystem(vfs);
+      } else {
+        pdfMake.vfs = vfs;
+      }
+      return pdfMake;
+    })();
+  }
+  return cachedPdfMakePromise;
+}
+
 /**
- * Lazy-loads pdfmake + vfs_fonts in browser and triggers clean A4 PDF download.
+ * Lazy-loads pdfmake + vfs_fonts once (cached) and triggers clean A4 PDF download.
  */
 export async function downloadCertificatePdf(
   ctx: CertificateRenderContext
 ): Promise<void> {
-  const [pdfMakeMod, vfsFontsMod] = await Promise.all([
-    import('pdfmake/build/pdfmake.js'),
-    import('pdfmake/build/vfs_fonts.js'),
-  ]);
-
-  const pdfMake = (pdfMakeMod.default || pdfMakeMod) as unknown as {
-    addVirtualFileSystem?: (vfs: Record<string, string>) => void;
-    vfs?: Record<string, string>;
-    createPdf: (def: TDocumentDefinitions) => {
-      download: (filename: string) => void;
-    };
-  };
-
-  const vfs =
-    (vfsFontsMod as unknown as { default?: Record<string, string>; vfs?: Record<string, string> })
-      .default ||
-    (vfsFontsMod as unknown as { vfs?: Record<string, string> }).vfs ||
-    (vfsFontsMod as unknown as Record<string, string>);
-
-  if (typeof pdfMake.addVirtualFileSystem === 'function') {
-    pdfMake.addVirtualFileSystem(vfs);
-  } else {
-    pdfMake.vfs = vfs;
-  }
-
+  const pdfMake = await getInitializedPdfMake();
   const definition = renderCertificatePdfDefinition(ctx);
   const safeId = (ctx.certificateId || 'draft').replace(/[^a-zA-Z0-9_-]/g, '_');
   const stageSuffix = ctx.exportMode === 'final' ? 'FINAL' : 'DRAFT';
@@ -732,31 +777,7 @@ export async function downloadCertificatePdf(
 export async function generateCertificatePdfBuffer(
   ctx: CertificateRenderContext
 ): Promise<Uint8Array> {
-  const [pdfMakeMod, vfsFontsMod] = await Promise.all([
-    import('pdfmake/build/pdfmake.js'),
-    import('pdfmake/build/vfs_fonts.js'),
-  ]);
-
-  const pdfMake = (pdfMakeMod.default || pdfMakeMod) as unknown as {
-    addVirtualFileSystem?: (vfs: Record<string, string>) => void;
-    vfs?: Record<string, string>;
-    createPdf: (def: TDocumentDefinitions) => {
-      getBuffer: () => Promise<Uint8Array>;
-    };
-  };
-
-  const vfs =
-    (vfsFontsMod as unknown as { default?: Record<string, string>; vfs?: Record<string, string> })
-      .default ||
-    (vfsFontsMod as unknown as { vfs?: Record<string, string> }).vfs ||
-    (vfsFontsMod as unknown as Record<string, string>);
-
-  if (typeof pdfMake.addVirtualFileSystem === 'function') {
-    pdfMake.addVirtualFileSystem(vfs);
-  } else {
-    pdfMake.vfs = vfs;
-  }
-
+  const pdfMake = await getInitializedPdfMake();
   const definition = renderCertificatePdfDefinition(ctx);
   const buf = await pdfMake.createPdf(definition).getBuffer();
   return new Uint8Array(buf);

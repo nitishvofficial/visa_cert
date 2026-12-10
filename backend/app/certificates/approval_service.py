@@ -42,17 +42,21 @@ def _parse_iso_date(raw: Any) -> date | None:
 
 def _build_supporting_documents_status(
     annexures_payload: dict[str, Any],
-    doc_rows: list[DocumentRecord],
+    doc_rows: list[Any],
     waiver_authorized: bool,
     waiver_reason: str,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Classify each financial entry's supporting document status without silently waiving missing files."""
-    docs_by_row: dict[str, list[DocumentRecord]] = {}
-    docs_by_annexure: dict[str, list[DocumentRecord]] = {}
+    docs_by_row: dict[str, list[Any]] = {}
+    docs_by_annexure: dict[str, list[Any]] = {}
     for d in doc_rows:
-        if d.annexure_row_id:
-            docs_by_row.setdefault(d.annexure_row_id, []).append(d)
-        docs_by_annexure.setdefault(d.annexure_key, []).append(d)
+        annex_key = d[0] if isinstance(d, tuple) else d.annexure_key
+        row_id = d[1] if isinstance(d, tuple) else d.annexure_row_id
+        ver_status = d[2] if isinstance(d, tuple) else d.verification_status
+        rec = (annex_key, row_id, ver_status)
+        if row_id:
+            docs_by_row.setdefault(row_id, []).append(rec)
+        docs_by_annexure.setdefault(annex_key, []).append(rec)
 
     section_map = [
         ("annexure_1", "Annexure I", "immovableProperties"),
@@ -82,7 +86,7 @@ def _build_supporting_documents_status(
             )[:120]
 
             matched_docs = docs_by_row.get(row_id) or docs_by_annexure.get(annex_key) or []
-            if any(d.verification_status == "verified" for d in matched_docs):
+            if any(d[2] == "verified" for d in matched_docs):
                 doc_status = "reviewed_by_ca"
             elif len(matched_docs) > 0:
                 doc_status = "uploaded_available"
@@ -136,12 +140,19 @@ def evaluate_certificate_approval_eligibility(
         education_loan_availed=bool(student_details.get("educationLoanAvailed", False)),
     )
 
-    doc_rows = db.scalars(
-        select(DocumentRecord).where(
-            DocumentRecord.user_id == user_id,
-            DocumentRecord.certificate_id == cert.id,
-        )
-    ).all()
+    doc_rows = [
+        tuple(r)
+        for r in db.execute(
+            select(
+                DocumentRecord.annexure_key,
+                DocumentRecord.annexure_row_id,
+                DocumentRecord.verification_status,
+            ).where(
+                DocumentRecord.user_id == user_id,
+                DocumentRecord.certificate_id == cert.id,
+            )
+        ).all()
+    ]
 
     waiver_authorized = bool(effective_review.get("documentWaiverAuthorized", False))
     waiver_reason = str(effective_review.get("documentWaiverReason") or "").strip()

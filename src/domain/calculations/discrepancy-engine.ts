@@ -73,9 +73,9 @@ export function calculateRoundingDiscrepancy(
   let warningMessage: string | undefined = undefined;
 
   if (hasDiscrepancy) {
-    const formattedSdisplay = `${currencySymbol}${displayedRowsSumFC.toFixed(2)}`;
-    const formattedSconv = `${currencySymbol}${convertedAggregateFC.toFixed(2)}`;
-    const formattedDelta = `${currencySymbol}${delta.toFixed(2)} ${currencyCode.toUpperCase()}`.trim();
+    const formattedSdisplay = `${symbol}${displayedRowsSumFC.toFixed(2)}`;
+    const formattedSconv = `${symbol}${convertedAggregateFC.toFixed(2)}`;
+    const formattedDelta = `${symbol}${delta.toFixed(2)} ${currencyCode.toUpperCase()}`.trim();
 
     warningMessage = `⚠️ [Pending CA Review: Subtotal Rounding Discrepancy Detected — The sum of displayed rows (${formattedSdisplay}) differs from the converted total (${formattedSconv}) by ${formattedDelta}. This provisional total requires CA accounting confirmation.]`;
   }
@@ -86,7 +86,7 @@ export function calculateRoundingDiscrepancy(
     convertedAggregateFC: convertedAggregateFC.toNumber(),
     discrepancyDeltaFC: delta.toNumber(),
     currencyCode: currencyCode.toUpperCase(),
-    currencySymbol,
+    currencySymbol: symbol,
     accountingApprovalStatus: 'unresolved',
     certificateFinalEligibility: 'provisional_only',
     warningMessage,

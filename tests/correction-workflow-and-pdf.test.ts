@@ -12,8 +12,14 @@ import {
   buildCertificateContent,
   type CertificateRenderContext,
 } from '../src/domain/templates/certificate-builders.ts';
-import { computeCentralFinancialReport } from '../src/domain/calculations/financial-engine.ts';
-import { generateCertificatePdfBuffer } from '../src/infrastructure/pdf/pdf-renderers.ts';
+import {
+  calculateOwnershipAdjustedINR,
+  computeCentralFinancialReport,
+} from '../src/domain/calculations/financial-engine.ts';
+import {
+  generateCertificatePdfBuffer,
+  renderCertificatePdfDefinition,
+} from '../src/infrastructure/pdf/pdf-renderers.ts';
 import {
   createTouristDemoProfile,
   createStudentDemoProfile,
@@ -479,5 +485,63 @@ describe('Certificate Review, Correction & PDF Regeneration Suite', () => {
     assert.ok(gate.optionalDocuments.length > 0);
     // Missing supporting documents must NOT be classified as a mandatory blocker
     assert.ok(!gate.mandatoryBlockers.some((m) => m.toLowerCase().includes('supporting evidence')));
+  });
+
+  it('aligns partial-ownership INR in PDF annexures, rejects 0% ownership, fixes provisional/confirmed headings, and formats multi-underscore account types', async () => {
+    // 0% ownership is explicitly rejected as invalid (strict > 0% domain rule)
+    const zeroOwn = calculateOwnershipAdjustedINR(5000000, 0);
+    assert.equal(zeroOwn.isValidOwnership, false);
+
+    // 50% ownership property + multi-underscore accountType in PDF definition
+    const draft = createTouristDemoProfile();
+    draft.isDemoProfile = false;
+    draft.annexures!.immovableProperties[0].amountINR = 10000000;
+    draft.annexures!.immovableProperties[0].ownershipPercentage = 50;
+    draft.annexures!.bankBalances[0].accountType = 'fixed_deposit_receipt' as unknown as NonNullable<typeof draft.annexures>['bankBalances'][0]['accountType'];
+
+    const provCtx = buildCtxFromDraft(draft, {
+      version: 'v1',
+      lifecycleStatus: 'generated',
+    });
+    const provDefJson = JSON.stringify(renderCertificatePdfDefinition(provCtx));
+    assert.ok(provDefJson.includes('SUMMARY OF SOURCES OF FUNDS (PROVISIONAL ASSETS'));
+    assert.ok(provDefJson.includes('Rs. 50,00,000'));
+    assert.ok(provDefJson.includes('50% of Rs. 1,00,00,000'));
+    assert.ok(provDefJson.includes('FIXED DEPOSIT RECEIPT'));
+    assert.ok(!provDefJson.includes('FIXED DEPOSIT_RECEIPT'));
+
+    // Confirmed PDF (approved + roundingPolicyConfirmed) switches heading and disclosure box
+    const confirmedCtx = buildCtxFromDraft(draft, {
+      version: 'v2',
+      lifecycleStatus: 'approved',
+      reviewDecision: {
+        status: 'approved',
+        reviewedBy: 'CA. Verified',
+        notes: 'Approach B confirmed',
+        checklistConfirmed: true,
+        statutoryWordingStatus: 'confirmed',
+        statutoryWordingConfirmed: true,
+        roundingPolicyConfirmed: true,
+      },
+    });
+    const confDefJson = JSON.stringify(renderCertificatePdfDefinition(confirmedCtx));
+    assert.ok(confDefJson.includes('SUMMARY OF SOURCES OF FUNDS (CONFIRMED ASSETS)'));
+    if (confirmedCtx.summary.roundingDiscrepancy.hasDiscrepancy) {
+      assert.ok(confDefJson.includes('ROUNDING POLICY DISCLOSURE (CA-CONFIRMED APPROACH B)'));
+      assert.ok(!confDefJson.includes('WARNING: [Pending CA Review'));
+    }
+
+    // Student Visa PDF with quarantined education loan renders cleanly without blank pages
+    const studentDraft = createStudentDemoProfile();
+    studentDraft.isDemoProfile = false;
+    const studentCtx = buildCtxFromDraft(studentDraft, {
+      version: 'v1',
+      lifecycleStatus: 'generated',
+    });
+    const studentPdf = await generateCertificatePdfBuffer(studentCtx);
+    const studentText = Buffer.from(studentPdf).toString('latin1');
+    assert.ok(studentText.startsWith('%PDF-'));
+    const studentPages = studentText.match(/\/Type\s*\/Page\b(?!s)/g) || [];
+    assert.ok(studentPages.length >= 2 && studentPages.length <= 4);
   });
 });
