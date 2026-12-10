@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.auth.jwt_verifier import AuthenticatedSupabaseUser, get_current_user
 from app.certificates.router import serialize_document_meta
 from app.core.config import Settings, get_settings
-from app.db.models import AuditEventRecord, Certificate, Client, DocumentRecord, FinancialEntry
+from app.db.models import Annexure, AuditEventRecord, CAProfile, Certificate, Client, DocumentRecord, FinancialEntry
 from app.db.session import get_db
 from app.storage.s3 import (
     S3PrivateStorageService,
@@ -124,12 +124,15 @@ def presign_document_upload(
             detail="Referenced client record is missing or does not belong to the authenticated practitioner.",
         )
 
-    # Validate financial entry exists on this certificate under the selected annexure
+    # Strict entry-linked validation: financial entry must belong to THIS certificate AND specified annexureKey
     entry_row = db.scalar(
-        select(FinancialEntry).where(
+        select(FinancialEntry)
+        .join(Annexure, FinancialEntry.annexure_id == Annexure.id)
+        .where(
             FinancialEntry.user_id == user.id,
             FinancialEntry.certificate_id == cert.id,
             FinancialEntry.external_row_key == body.annexureRowId,
+            Annexure.annexure_key == body.annexureKey,
         )
     )
     if entry_row is None:
@@ -144,6 +147,24 @@ def presign_document_upload(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Selected financial entry does not exist on this certificate under the specified annexure.",
             )
+
+    clean_file_name = body.fileName.strip()[:255]
+    duplicate_doc = db.scalar(
+        select(DocumentRecord).where(
+            DocumentRecord.user_id == user.id,
+            DocumentRecord.certificate_id == cert.id,
+            DocumentRecord.annexure_key == body.annexureKey,
+            DocumentRecord.annexure_row_id == body.annexureRowId,
+            DocumentRecord.file_name == clean_file_name,
+            DocumentRecord.file_size_bytes == body.fileSizeBytes,
+            DocumentRecord.upload_confirmed_at.is_not(None),
+        )
+    )
+    if duplicate_doc is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Duplicate supporting document already uploaded for this financial entry.",
+        )
 
     s3 = S3PrivateStorageService(settings)
     doc_id = uuid.uuid4()
@@ -235,18 +256,55 @@ def update_document_verification(
     db: Session = Depends(get_db),
 ) -> dict:
     doc, cert = _get_owned_document(db, user.id, doc_id)
+    new_remarks = body.caRemarks.strip()
+    old_status = doc.verification_status
+    old_remarks = doc.ca_remarks
+
+    if body.verificationStatus == "verified":
+        if doc.upload_confirmed_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot mark an unconfirmed upload as verified. Complete upload confirmation first.",
+            )
+        ca_profile = db.scalar(select(CAProfile).where(CAProfile.user_id == user.id))
+        ca_data = ca_profile.data_json if ca_profile and isinstance(ca_profile.data_json, dict) else {}
+        if not str(ca_data.get("caName") or "").strip() or not str(ca_data.get("membershipNumber") or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Authorized CA practitioner profile with ICAI membership number is required to verify supporting evidence.",
+            )
+
+    status_changed = old_status != body.verificationStatus
+    remarks_changed = old_remarks != new_remarks
+    if not status_changed and not remarks_changed:
+        return {"document": serialize_document_meta(doc, cert.external_cert_key)}
+
     doc.verification_status = body.verificationStatus
-    doc.ca_remarks = body.caRemarks.strip()
-    db.add(
-        AuditEventRecord(
-            user_id=user.id,
-            actor=user.full_name or user.email,
-            action="VERIFY_EVIDENCE",
-            entity_type="evidence",
-            entity_id=str(doc.id),
-            summary=f"Marked evidence {doc.id} as {body.verificationStatus}",
+    doc.ca_remarks = new_remarks
+
+    if status_changed:
+        db.add(
+            AuditEventRecord(
+                user_id=user.id,
+                actor=user.full_name or user.email,
+                action="VERIFY_EVIDENCE",
+                entity_type="evidence",
+                entity_id=str(doc.id),
+                summary=f"Changed evidence {doc.id} status from {old_status} to {body.verificationStatus}",
+            )
         )
-    )
+    elif remarks_changed:
+        db.add(
+            AuditEventRecord(
+                user_id=user.id,
+                actor=user.full_name or user.email,
+                action="UPDATE_EVIDENCE_REMARKS",
+                entity_type="evidence",
+                entity_id=str(doc.id),
+                summary=f"Updated CA remarks for evidence {doc.id}",
+            )
+        )
+
     db.commit()
     db.refresh(doc)
     return {"document": serialize_document_meta(doc, cert.external_cert_key)}

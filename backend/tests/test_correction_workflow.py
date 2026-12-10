@@ -823,7 +823,24 @@ def test_evidence_attachment_validation_reload_and_verification_separation(monke
     )
     assert bad_status.status_code == 422
 
-    # 6. Separate CA verification marks document verified
+    # 6. CAProfile authorization required for 'verified' (403 without profile, 200 with profile)
+    unauth_verify = client.patch(
+        f"/api/documents/{doc_id}/verification",
+        json={"verificationStatus": "verified", "caRemarks": "Original sale deed checked"},
+    )
+    assert unauth_verify.status_code == 403
+
+    ca_prof_res = client.put(
+        "/api/ca-profile",
+        json={
+            "caName": "CA. Alpha Partner",
+            "membershipNumber": "123456",
+            "firmName": "Alpha & Co.",
+            "registeredAddress": "Hyderabad",
+        },
+    )
+    assert ca_prof_res.status_code == 200
+
     verify_res = client.patch(
         f"/api/documents/{doc_id}/verification",
         json={"verificationStatus": "verified", "caRemarks": "Original sale deed checked"},
@@ -837,3 +854,185 @@ def test_evidence_attachment_validation_reload_and_verification_separation(monke
         f"/api/documents/{doc_id}/verification",
         json={"verificationStatus": "rejected", "caRemarks": "Unauthorized"},
     ).status_code == 404
+
+
+def test_phase1_strict_entry_matching_duplicates_statuses_and_audit_split(monkeypatch):
+    from app.documents import router as docs_router
+
+    class _FakeS3:
+        bucket = "unit-test-bucket"
+        encryption_mode = "AES256"
+
+        def __init__(self, _settings):
+            pass
+
+        def create_presigned_upload_url(self, s3_key: str, mime_type: str):
+            return {
+                "uploadUrl": f"https://s3.local/{s3_key}",
+                "expiresInSeconds": 300,
+                "requiredHeaders": {"Content-Type": mime_type},
+            }
+
+        def verify_object_details(self, _s3_key: str):
+            return {"content_length": 15000, "server_side_encryption": "AES256"}
+
+        def delete_object(self, _s3_key: str):
+            return {"s3Deleted": True}
+
+    monkeypatch.setattr(docs_router, "S3PrivateStorageService", _FakeS3)
+
+    app, active_user, user_a, _user_b = _make_test_app()
+    client = TestClient(app)
+
+    # Setup CAProfile for authorized verification checks
+    assert (
+        client.put(
+            "/api/ca-profile",
+            json={"caName": "CA. Strict Reviewer", "membershipNumber": "654321"},
+        ).status_code
+        == 200
+    )
+
+    # Certificate with TWO bank rows (b1 savings, b2 fixed deposit) + 1 property (p1)
+    snap = _sample_snapshot(bank_inr=1500000, rate=84.5)
+    snap["annexures"]["bankBalances"] = [
+        {"id": "b1", "accountType": "savings_account", "bankName": "SBI", "amountINR": 1000000, "ownershipPercentage": 100},
+        {"id": "b2", "accountType": "fixed_deposit", "bankName": "HDFC FD", "amountINR": 500000, "ownershipPercentage": 100},
+    ]
+    assert (
+        client.put(
+            "/api/certificates/cert-phase1",
+            json={
+                "clientId": "cli-phase1",
+                "title": "Phase 1 Cert",
+                "certificateType": "tourist_visa",
+                "status": "data_complete",
+                "totalAssetsINR": 11000000,
+                "totalAssetsFC": 130177.51,
+                "currencyCode": "USD",
+                "currencySymbol": "$",
+                "snapshot": snap,
+            },
+        ).status_code
+        == 200
+    )
+
+    # 1. Cross-annexure row ID rejected (b1 is in bankBalances, NOT immovableProperties) -> 400
+    cross_annex = client.post(
+        "/api/documents/presign-upload",
+        json={
+            "certificateId": "cert-phase1",
+            "annexureKey": "immovableProperties",
+            "annexureRowId": "b1",
+            "documentCategory": "property_document",
+            "fileName": "wrong_annex.pdf",
+            "mimeType": "application/pdf",
+            "fileSizeBytes": 15000,
+        },
+    )
+    assert cross_annex.status_code == 400
+
+    # 2. Presign on b1 (unconfirmed) -> attempting to mark verified before confirm rejected (400)
+    p1 = client.post(
+        "/api/documents/presign-upload",
+        json={
+            "certificateId": "cert-phase1",
+            "annexureKey": "bankBalances",
+            "annexureRowId": "b1",
+            "documentCategory": "bank_statement",
+            "fileName": "sbi_stmt.pdf",
+            "mimeType": "application/pdf",
+            "fileSizeBytes": 15000,
+        },
+    )
+    assert p1.status_code == 201
+    doc_b1 = p1.json()["document"]["id"]
+    assert (
+        client.patch(
+            f"/api/documents/{doc_b1}/verification",
+            json={"verificationStatus": "verified", "caRemarks": "Premature"},
+        ).status_code
+        == 400
+    )
+
+    # 3. Confirm b1 -> duplicate upload on same entry returns 409 Conflict
+    assert client.post(f"/api/documents/{doc_b1}/confirm").status_code == 200
+    dup = client.post(
+        "/api/documents/presign-upload",
+        json={
+            "certificateId": "cert-phase1",
+            "annexureKey": "bankBalances",
+            "annexureRowId": "b1",
+            "documentCategory": "bank_statement",
+            "fileName": "sbi_stmt.pdf",
+            "mimeType": "application/pdf",
+            "fileSizeBytes": 15000,
+        },
+    )
+    assert dup.status_code == 409
+
+    # 4. Strict entry matching in /approval-eligibility: b1 is pending_verification, b2 is STILL evidence_missing!
+    elig = client.get("/api/certificates/cert-phase1/approval-eligibility").json()
+    by_row = {e["rowId"]: e for e in elig["supporting_documents"]}
+    assert by_row["b1"]["evidenceStatus"] == "pending_verification"
+    assert len(by_row["b1"]["linkedDocuments"]) == 1
+    assert by_row["b1"]["defaultCategory"] == "bank_statement"
+    assert by_row["b2"]["evidenceStatus"] == "evidence_missing"
+    assert len(by_row["b2"]["linkedDocuments"]) == 0
+    assert by_row["b2"]["defaultCategory"] == "fd_statement"
+    assert "FD Certificate" in by_row["b2"]["requiredEvidenceLabel"]
+
+    # 5. Rejecting b1's document does NOT satisfy missing-evidence gate (evidenceStatus == 'rejected', missing_count increases)
+    assert (
+        client.patch(
+            f"/api/documents/{doc_b1}/verification",
+            json={"verificationStatus": "rejected", "caRemarks": "Statement blurry"},
+        ).status_code
+        == 200
+    )
+    elig_rej = client.get("/api/certificates/cert-phase1/approval-eligibility").json()
+    by_row_rej = {e["rowId"]: e for e in elig_rej["supporting_documents"]}
+    assert by_row_rej["b1"]["evidenceStatus"] == "rejected"
+    assert elig_rej["missing_document_count"] == elig["missing_document_count"] + 1
+
+    # 6. Verify b1, then edit remarks only, then send no-op -> check accurate audit split (no duplicate VERIFY_EVIDENCE!)
+    assert (
+        client.patch(
+            f"/api/documents/{doc_b1}/verification",
+            json={"verificationStatus": "verified", "caRemarks": "Clear copy verified"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/documents/{doc_b1}/verification",
+            json={"verificationStatus": "verified", "caRemarks": "Clear copy verified — updated note"},
+        ).status_code
+        == 200
+    )
+    # No-op (identical status + remarks) -> zero new audit row
+    assert (
+        client.patch(
+            f"/api/documents/{doc_b1}/verification",
+            json={"verificationStatus": "verified", "caRemarks": "Clear copy verified — updated note"},
+        ).status_code
+        == 200
+    )
+
+    audits = client.get("/api/workspace").json()["auditTrail"]
+    doc_audits = [a for a in audits if a["entityId"] == doc_b1]
+    verify_events = [a for a in doc_audits if a["action"] == "VERIFY_EVIDENCE"]
+    remark_events = [a for a in doc_audits if a["action"] == "UPDATE_EVIDENCE_REMARKS"]
+    assert len(verify_events) == 2  # pending->rejected and rejected->verified
+    assert len(remark_events) == 1  # only the remarks-only update (no-op skipped!)
+
+    elig_ver = client.get("/api/certificates/cert-phase1/approval-eligibility").json()
+    by_row_ver = {e["rowId"]: e for e in elig_ver["supporting_documents"]}
+    assert by_row_ver["b1"]["evidenceStatus"] == "verified"
+
+    # 7. Deleting b1 reverts b1 back to evidence_missing
+    assert client.delete(f"/api/documents/{doc_b1}").status_code == 200
+    elig_del = client.get("/api/certificates/cert-phase1/approval-eligibility").json()
+    by_row_del = {e["rowId"]: e for e in elig_del["supporting_documents"]}
+    assert by_row_del["b1"]["evidenceStatus"] == "evidence_missing"
+    assert len(by_row_del["b1"]["linkedDocuments"]) == 0

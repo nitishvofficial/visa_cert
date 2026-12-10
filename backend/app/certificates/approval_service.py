@@ -40,30 +40,109 @@ def _parse_iso_date(raw: Any) -> date | None:
         return None
 
 
+def resolve_entry_evidence_requirement(payload_key: str, row: dict[str, Any]) -> dict[str, Any]:
+    """Return configurable entry-specific evidence requirements based on annexure and entry subtype."""
+    if payload_key == "immovableProperties":
+        return {
+            "requiredEvidenceLabel": "Property Title Deed / Sale Deed, ownership proof, or Registered Valuer Report",
+            "recommendedCategories": ["property_document", "valuation_report"],
+            "defaultCategory": "property_document",
+        }
+    if payload_key == "bankBalances":
+        acct = str(row.get("accountType") or "").strip().lower()
+        if "fixed" in acct or "fd" in acct:
+            return {
+                "requiredEvidenceLabel": "FD Certificate / Bank Confirmation",
+                "recommendedCategories": ["fd_statement", "balance_certificate", "bank_statement"],
+                "defaultCategory": "fd_statement",
+            }
+        return {
+            "requiredEvidenceLabel": "Bank Statement / Bank Balance Certificate",
+            "recommendedCategories": ["bank_statement", "balance_certificate"],
+            "defaultCategory": "bank_statement",
+        }
+    if payload_key == "annualIncomes":
+        return {
+            "requiredEvidenceLabel": "ITR, Form 16, Salary Certificate, or CA Income Statement",
+            "recommendedCategories": ["itr", "salary_certificate", "income_statement"],
+            "defaultCategory": "itr",
+        }
+    if payload_key == "educationLoans":
+        return {
+            "requiredEvidenceLabel": "Education Loan Sanction Letter / Outstanding Balance Statement",
+            "recommendedCategories": ["loan_sanction_letter", "loan_statement"],
+            "defaultCategory": "loan_sanction_letter",
+        }
+    cat = str(row.get("category") or "").strip().lower()
+    if "lic" in cat or "insurance" in cat:
+        return {
+            "requiredEvidenceLabel": "LIC Policy Document and Current Value Statement",
+            "recommendedCategories": ["fd_statement", "investment_statement"],
+            "defaultCategory": "fd_statement",
+        }
+    if "gold" in cat or "jewel" in cat:
+        return {
+            "requiredEvidenceLabel": "Gold Valuation Report / Supporting Ownership Evidence",
+            "recommendedCategories": ["valuation_report", "investment_statement"],
+            "defaultCategory": "valuation_report",
+        }
+    return {
+        "requiredEvidenceLabel": "Investment / FD / PF Statement or Ownership Record",
+        "recommendedCategories": ["investment_statement", "fd_statement"],
+        "defaultCategory": "investment_statement",
+    }
+
+
 def _build_supporting_documents_status(
     annexures_payload: dict[str, Any],
     doc_rows: list[Any],
     waiver_authorized: bool,
     waiver_reason: str,
+    education_loan_availed: bool = False,
 ) -> tuple[list[dict[str, Any]], int, int]:
-    """Classify each financial entry's supporting document status without silently waiving missing files."""
-    docs_by_row: dict[str, list[Any]] = {}
-    docs_by_annexure: dict[str, list[Any]] = {}
+    """Classify each financial entry strictly by (annexure_key, annexure_row_id) without cross-entry fallback."""
+    docs_by_entry: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for d in doc_rows:
-        annex_key = d[0] if isinstance(d, tuple) else d.annexure_key
-        row_id = d[1] if isinstance(d, tuple) else d.annexure_row_id
-        ver_status = d[2] if isinstance(d, tuple) else d.verification_status
-        rec = (annex_key, row_id, ver_status)
-        if row_id:
-            docs_by_row.setdefault(row_id, []).append(rec)
-        docs_by_annexure.setdefault(annex_key, []).append(rec)
+        if isinstance(d, dict):
+            annex_key = str(d.get("annexureKey") or "")
+            row_id = str(d.get("annexureRowId") or "")
+            item = d
+        elif isinstance(d, tuple):
+            doc_id, annex_key, row_id, file_name, doc_cat, ver_status, ca_remarks, confirmed_at = d
+            item = {
+                "id": str(doc_id),
+                "annexureKey": str(annex_key),
+                "annexureRowId": str(row_id),
+                "fileName": str(file_name),
+                "documentCategory": str(doc_cat),
+                "verificationStatus": str(ver_status),
+                "caRemarks": str(ca_remarks or ""),
+                "uploadConfirmedAt": confirmed_at.isoformat() if confirmed_at else None,
+            }
+        else:
+            annex_key = str(d.annexure_key)
+            row_id = str(d.annexure_row_id)
+            item = {
+                "id": str(d.id),
+                "annexureKey": annex_key,
+                "annexureRowId": row_id,
+                "fileName": str(d.file_name),
+                "documentCategory": str(d.document_category),
+                "verificationStatus": str(d.verification_status),
+                "caRemarks": str(d.ca_remarks or ""),
+                "uploadConfirmedAt": d.upload_confirmed_at.isoformat() if d.upload_confirmed_at else None,
+            }
+        if annex_key and row_id:
+            docs_by_entry.setdefault((annex_key, row_id), []).append(item)
 
     section_map = [
         ("annexure_1", "Annexure I", "immovableProperties"),
         ("annexure_2", "Annexure II", "bankBalances"),
         ("annexure_3", "Annexure III", "annualIncomes"),
-        ("annexure_5", "Annexure V", "familySavings"),
     ]
+    if education_loan_availed:
+        section_map.append(("annexure_4", "Annexure IV", "educationLoans"))
+    section_map.append(("annexure_5", "Annexure V", "familySavings"))
 
     entries: list[dict[str, Any]] = []
     missing_count = 0
@@ -84,28 +163,49 @@ def _build_supporting_documents_status(
                 or row.get("category")
                 or row_id
             )[:120]
+            req_meta = resolve_entry_evidence_requirement(payload_key, row)
 
-            matched_docs = docs_by_row.get(row_id) or docs_by_annexure.get(annex_key) or []
-            if any(d[2] == "verified" for d in matched_docs):
-                doc_status = "reviewed_by_ca"
-            elif len(matched_docs) > 0:
-                doc_status = "uploaded_available"
+            # Strict entry-linked matching: (payload_key, row_id) only — zero cross-entry fallback!
+            matched_docs = docs_by_entry.get((payload_key, row_id), [])
+            verified_docs = [d for d in matched_docs if d["verificationStatus"] == "verified"]
+            pending_docs = [d for d in matched_docs if d["verificationStatus"] == "pending_verification"]
+            rejected_docs = [d for d in matched_docs if d["verificationStatus"] == "rejected"]
+
+            if verified_docs:
+                evidence_status = "verified"
+                legacy_status = "reviewed_by_ca"
+            elif pending_docs:
+                evidence_status = "pending_verification"
+                legacy_status = "uploaded_available"
                 unreviewed_uploaded_count += 1
             elif has_valid_waiver:
-                doc_status = "waived"
+                evidence_status = "waived"
+                legacy_status = "waived"
+            elif rejected_docs:
+                # Rejected documents never satisfy a required evidence condition
+                evidence_status = "rejected"
+                legacy_status = "missing"
+                missing_count += 1
             else:
-                doc_status = "missing"
+                evidence_status = "evidence_missing"
+                legacy_status = "missing"
                 missing_count += 1
 
             entries.append(
                 {
                     "annexureKey": annex_key,
+                    "payloadKey": payload_key,
                     "annexureLabel": annex_label,
                     "rowId": row_id,
                     "label": label,
-                    "status": doc_status,
+                    "status": legacy_status,
+                    "evidenceStatus": evidence_status,
+                    "requiredEvidenceLabel": req_meta["requiredEvidenceLabel"],
+                    "recommendedCategories": req_meta["recommendedCategories"],
+                    "defaultCategory": req_meta["defaultCategory"],
                     "documentCount": len(matched_docs),
-                    "waiverReason": waiver_reason.strip() if doc_status == "waived" else "",
+                    "linkedDocuments": matched_docs,
+                    "waiverReason": waiver_reason.strip() if evidence_status == "waived" else "",
                 }
             )
 
@@ -144,9 +244,14 @@ def evaluate_certificate_approval_eligibility(
         tuple(r)
         for r in db.execute(
             select(
+                DocumentRecord.id,
                 DocumentRecord.annexure_key,
                 DocumentRecord.annexure_row_id,
+                DocumentRecord.file_name,
+                DocumentRecord.document_category,
                 DocumentRecord.verification_status,
+                DocumentRecord.ca_remarks,
+                DocumentRecord.upload_confirmed_at,
             ).where(
                 DocumentRecord.user_id == user_id,
                 DocumentRecord.certificate_id == cert.id,
@@ -162,6 +267,7 @@ def evaluate_certificate_approval_eligibility(
         doc_rows=list(doc_rows),
         waiver_authorized=waiver_authorized,
         waiver_reason=waiver_reason,
+        education_loan_availed=bool(student_details.get("educationLoanAvailed", False)),
     )
 
     open_issues_count = (
