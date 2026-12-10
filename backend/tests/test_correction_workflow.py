@@ -710,3 +710,130 @@ def test_review_notes_persistence_refresh_and_waiver_rules():
         ).status_code
         == 404
     )
+
+
+def test_evidence_attachment_validation_reload_and_verification_separation(monkeypatch):
+    from app.documents import router as docs_router
+
+    class _FakeS3:
+        bucket = "unit-test-bucket"
+        encryption_mode = "AES256"
+
+        def __init__(self, _settings):
+            pass
+
+        def create_presigned_upload_url(self, s3_key: str, mime_type: str):
+            return {
+                "uploadUrl": f"https://s3.local/{s3_key}",
+                "expiresInSeconds": 300,
+                "requiredHeaders": {"Content-Type": mime_type},
+            }
+
+        def verify_object_details(self, _s3_key: str):
+            return {"content_length": 28436, "server_side_encryption": "AES256"}
+
+        def delete_object(self, _s3_key: str):
+            return {"s3Deleted": True}
+
+    monkeypatch.setattr(docs_router, "S3PrivateStorageService", _FakeS3)
+
+    app, active_user, user_a, user_b = _make_test_app()
+    client = TestClient(app)
+
+    put_res = client.put(
+        "/api/certificates/cert-4ac8c53f",
+        json={
+            "clientId": "client-f3d2378c",
+            "title": "JALUMURI PADMAJA — Student Financial Capacity",
+            "certificateType": "student_visa",
+            "status": "data_complete",
+            "totalAssetsINR": 11000000,
+            "totalAssetsFC": 130177.51,
+            "currencyCode": "GBP",
+            "currencySymbol": "£",
+            "snapshot": _sample_snapshot(bank_inr=1500000, rate=108.2),
+        },
+    )
+    assert put_res.status_code == 200
+
+    # 1. Invalid certificate reference -> 404
+    bad_cert = client.post(
+        "/api/documents/presign-upload",
+        json={
+            "certificateId": "cert-nonexistent",
+            "annexureKey": "immovableProperties",
+            "annexureRowId": "p1",
+            "documentCategory": "property_document",
+            "fileName": "propertyevidence.pdf",
+            "mimeType": "application/pdf",
+            "fileSizeBytes": 28436,
+        },
+    )
+    assert bad_cert.status_code == 404
+
+    # 2. Invalid financial entry reference -> 400
+    bad_entry = client.post(
+        "/api/documents/presign-upload",
+        json={
+            "certificateId": "cert-4ac8c53f",
+            "annexureKey": "immovableProperties",
+            "annexureRowId": "nonexistent-row-id",
+            "documentCategory": "property_document",
+            "fileName": "propertyevidence.pdf",
+            "mimeType": "application/pdf",
+            "fileSizeBytes": 28436,
+        },
+    )
+    assert bad_entry.status_code == 400
+    assert "financial entry" in bad_entry.json()["detail"].lower()
+
+    # 3. Valid presign creates unconfirmed record (hidden from Evidence Register until confirmed)
+    presign_res = client.post(
+        "/api/documents/presign-upload",
+        json={
+            "certificateId": "cert-4ac8c53f",
+            "annexureKey": "immovableProperties",
+            "annexureRowId": "p1",
+            "documentCategory": "property_document",
+            "fileName": "propertyevidence.pdf",
+            "mimeType": "application/pdf",
+            "fileSizeBytes": 28436,
+        },
+    )
+    assert presign_res.status_code == 201
+    doc_id = presign_res.json()["document"]["id"]
+    assert presign_res.json()["document"]["verificationStatus"] == "pending_verification"
+    assert client.get("/api/documents?certificateId=cert-4ac8c53f").json()["documents"] == []
+
+    # 4. Confirm upload -> appears in Evidence Register & Workspace reload, still pending_verification (not auto-verified)
+    confirm_res = client.post(f"/api/documents/{doc_id}/confirm")
+    assert confirm_res.status_code == 200
+    assert confirm_res.json()["document"]["verificationStatus"] == "pending_verification"
+    assert confirm_res.json()["document"]["hasBinaryBlob"] is True
+
+    reloaded_docs = client.get("/api/documents?certificateId=cert-4ac8c53f").json()["documents"]
+    assert len(reloaded_docs) == 1
+    assert reloaded_docs[0]["id"] == doc_id
+    assert reloaded_docs[0]["verificationStatus"] == "pending_verification"
+
+    # 5. Invalid verification status rejected (422)
+    bad_status = client.patch(
+        f"/api/documents/{doc_id}/verification",
+        json={"verificationStatus": "auto_approved", "caRemarks": ""},
+    )
+    assert bad_status.status_code == 422
+
+    # 6. Separate CA verification marks document verified
+    verify_res = client.patch(
+        f"/api/documents/{doc_id}/verification",
+        json={"verificationStatus": "verified", "caRemarks": "Original sale deed checked"},
+    )
+    assert verify_res.status_code == 200
+    assert verify_res.json()["document"]["verificationStatus"] == "verified"
+
+    # 7. Cross-tenant isolation -> 404
+    active_user["current"] = user_b
+    assert client.patch(
+        f"/api/documents/{doc_id}/verification",
+        json={"verificationStatus": "rejected", "caRemarks": "Unauthorized"},
+    ).status_code == 404

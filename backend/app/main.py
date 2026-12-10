@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -76,24 +77,48 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(SQLAlchemyError)
     async def handle_sqlalchemy_error(_request: Request, exc: SQLAlchemyError) -> JSONResponse:
-        logger.exception("Database operation failed: %s", type(exc).__name__)
+        orig = getattr(exc, "orig", exc)
+        constraint_name = getattr(getattr(orig, "diag", None), "constraint_name", None)
+        pgcode = getattr(orig, "pgcode", None)
+        msg = str(orig)
+        logger.exception(
+            "Database operation failed: %s (pgcode=%s, constraint=%s)",
+            type(exc).__name__,
+            pgcode,
+            constraint_name,
+        )
         if isinstance(exc, IntegrityError):
-            msg = str(getattr(exc, "orig", exc))
-            if "ck_cert_status" in msg:
+            if constraint_name == "ck_cert_status" or "ck_cert_status" in msg:
                 return JSONResponse(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     content={
                         "detail": "Database status constraint requires pending migration (20261204_0003). Apply Alembic migration before saving extended statuses.",
                         "code": "SCHEMA_MIGRATION_REQUIRED",
+                        "constraint": constraint_name or "ck_cert_status",
                     },
                 )
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={
-                    "detail": "Database integrity constraint prevented saving this record. Verify referenced client and status fields.",
-                    "code": "DB_INTEGRITY_ERROR",
-                },
+            constraint_messages = {
+                "uq_snapshot_cert_version": "Concurrent certificate save conflicted on version numbering (uq_snapshot_cert_version). Please retry.",
+                "uq_annexure_cert_key": "Concurrent annexure sync conflict (uq_annexure_cert_key). Please retry.",
+                "documents_certificate_id_fkey": "Referenced certificate does not exist (documents_certificate_id_fkey).",
+                "documents_user_id_fkey": "Authenticated user profile not found (documents_user_id_fkey).",
+                "ck_doc_verif_status": "Invalid document verification status (ck_doc_verif_status).",
+                "ck_doc_size_pos": "Uploaded file size must be greater than 0 bytes (ck_doc_size_pos).",
+                "certificates_client_id_fkey": "Referenced client record does not exist (certificates_client_id_fkey).",
+                "uq_clients_user_ext_key": "Duplicate client reference key for this practitioner (uq_clients_user_ext_key).",
+            }
+            detail = constraint_messages.get(
+                constraint_name or "",
+                f"Database integrity constraint prevented saving this record{f' ({constraint_name})' if constraint_name else ''}.",
             )
+            payload: dict[str, Any] = {
+                "detail": detail,
+                "code": "DB_INTEGRITY_ERROR",
+                "constraint": constraint_name,
+            }
+            if settings.app_env != "production":
+                payload["debugDetail"] = msg
+            return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content=payload)
         if isinstance(exc, ProgrammingError):
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

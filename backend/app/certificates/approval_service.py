@@ -150,6 +150,7 @@ def evaluate_certificate_approval_eligibility(
             ).where(
                 DocumentRecord.user_id == user_id,
                 DocumentRecord.certificate_id == cert.id,
+                DocumentRecord.upload_confirmed_at.is_not(None),
             )
         ).all()
     ]

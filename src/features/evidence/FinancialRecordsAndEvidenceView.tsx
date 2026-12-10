@@ -58,6 +58,7 @@ export const FinancialRecordsAndEvidenceView: React.FC = () => {
   const [manualDocName, setManualDocName] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | undefined>(undefined);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isAttaching, setIsAttaching] = useState(false);
 
   const cc = (state.currencyDetails.currencyCode || 'USD').toUpperCase();
   const sym = state.currencyDetails.currencySymbol || '$';
@@ -86,6 +87,7 @@ export const FinancialRecordsAndEvidenceView: React.FC = () => {
 
   const handleAttach = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAttaching) return;
     setUploadError(null);
     const targetRowId = selectedRowId || activeRows[0]?.id;
     if (!targetRowId) {
@@ -93,21 +95,26 @@ export const FinancialRecordsAndEvidenceView: React.FC = () => {
       return;
     }
 
-    const res = await attachEvidence({
-      certificateId: state.certificateId,
-      annexureKey: selectedAnnexure,
-      annexureRowId: targetRowId,
-      documentCategory: docCategory,
-      file: selectedFile,
-      documentName: manualDocName || selectedFile?.name,
-    });
+    setIsAttaching(true);
+    try {
+      const res = await attachEvidence({
+        certificateId: state.certificateId,
+        annexureKey: selectedAnnexure,
+        annexureRowId: targetRowId,
+        documentCategory: docCategory,
+        file: selectedFile,
+        documentName: manualDocName || selectedFile?.name,
+      });
 
-    if (!res.success) {
-      setUploadError(res.error || 'Failed to attach supporting document.');
-      return;
+      if (!res.success) {
+        setUploadError(res.error || 'Failed to attach supporting document.');
+        return;
+      }
+      setManualDocName('');
+      setSelectedFile(undefined);
+    } finally {
+      setIsAttaching(false);
     }
-    setManualDocName('');
-    setSelectedFile(undefined);
   };
 
   const handleDownloadAttachment = async (ev: EvidenceRecord) => {
@@ -286,9 +293,9 @@ export const FinancialRecordsAndEvidenceView: React.FC = () => {
                 </div>
               )}
 
-              <Button type="submit" className="w-full">
+              <Button type="submit" className="w-full" disabled={isAttaching}>
                 <Upload className="w-4 h-4" />
-                Attach Evidence Record
+                {isAttaching ? 'Attaching Evidence...' : 'Attach Evidence Record'}
               </Button>
             </form>
           </CardContent>

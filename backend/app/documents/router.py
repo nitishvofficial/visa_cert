@@ -9,12 +9,13 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.auth.jwt_verifier import AuthenticatedSupabaseUser, get_current_user
 from app.certificates.router import serialize_document_meta
 from app.core.config import Settings, get_settings
-from app.db.models import AuditEventRecord, Certificate, DocumentRecord
+from app.db.models import AuditEventRecord, Certificate, Client, DocumentRecord, FinancialEntry
 from app.db.session import get_db
 from app.storage.s3 import (
     S3PrivateStorageService,
@@ -67,10 +68,13 @@ def _get_owned_document(db: Session, user_id: uuid.UUID, doc_id: str) -> tuple[D
 @router.get("")
 def list_documents(
     certificateId: str | None = None,
+    includeUnconfirmed: bool = False,
     user: AuthenticatedSupabaseUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     stmt = select(DocumentRecord).where(DocumentRecord.user_id == user.id)
+    if not includeUnconfirmed:
+        stmt = stmt.where(DocumentRecord.upload_confirmed_at.is_not(None))
     certs = db.scalars(select(Certificate).where(Certificate.user_id == user.id)).all()
     cert_key_by_uuid = {c.id: c.external_cert_key for c in certs}
     uuid_by_cert_key = {c.external_cert_key: c.id for c in certs}
@@ -110,6 +114,36 @@ def presign_document_upload(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Save certificate draft to workspace before uploading supporting documents to S3.",
         )
+
+    client = db.scalar(
+        select(Client).where(Client.id == cert.client_id, Client.user_id == user.id)
+    )
+    if client is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Referenced client record is missing or does not belong to the authenticated practitioner.",
+        )
+
+    # Validate financial entry exists on this certificate under the selected annexure
+    entry_row = db.scalar(
+        select(FinancialEntry).where(
+            FinancialEntry.user_id == user.id,
+            FinancialEntry.certificate_id == cert.id,
+            FinancialEntry.external_row_key == body.annexureRowId,
+        )
+    )
+    if entry_row is None:
+        snap_annex = (cert.snapshot_json or {}).get("annexures") or {}
+        snap_rows = snap_annex.get(body.annexureKey) if isinstance(snap_annex, dict) else []
+        in_snapshot = any(
+            isinstance(r, dict) and str(r.get("id") or "") == body.annexureRowId
+            for r in (snap_rows or [])
+        )
+        if not in_snapshot:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected financial entry does not exist on this certificate under the specified annexure.",
+            )
 
     s3 = S3PrivateStorageService(settings)
     doc_id = uuid.uuid4()
@@ -168,7 +202,15 @@ def confirm_document_upload(
             summary=f'Uploaded encrypted S3 evidence "{doc.file_name}" ({doc.document_category})',
         )
     )
-    db.commit()
+    try:
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        try:
+            s3.delete_object(doc.s3_key)
+        except Exception:
+            pass
+        raise
     db.refresh(doc)
     return {"document": serialize_document_meta(doc, cert.external_cert_key)}
 

@@ -929,40 +929,75 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         mimeType = params.file.type || 'application/octet-stream';
         fileSizeBytes = params.file.size;
 
-        if (accessMode === 'authenticated' && wizardState.lifecycleStatus !== 'exported') {
+        if (accessMode === 'authenticated') {
+          if (wizardState.lifecycleStatus === 'exported' || wizardState.isExported) {
+            return {
+              success: false,
+              error: 'Exported certificate is finalized. Request a correction before attaching new evidence.',
+            };
+          }
+          let createdDocId: string | null = null;
           try {
-            // Ensure parent certificate exists in PostgreSQL before attaching S3 evidence
-            const snap = getSerializableDraft();
-            const titleName =
-              wizardState.certificateType === 'student_visa'
-                ? wizardState.studentClientDetails.applicantName.trim() || 'Student Applicant'
-                : wizardState.touristClientDetails.applicants
-                    .map((a) => a.fullName.trim())
-                    .filter(Boolean)
-                    .join(' & ') || 'Tourist Applicants';
+            const ensureCertSaved = async () => {
+              const snap = getSerializableDraft();
+              const titleName =
+                wizardState.certificateType === 'student_visa'
+                  ? wizardState.studentClientDetails.applicantName.trim() || 'Student Applicant'
+                  : wizardState.touristClientDetails.applicants
+                      .map((a) => a.fullName.trim())
+                      .filter(Boolean)
+                      .join(' & ') || 'Tourist Applicants';
 
-            await workspaceApi.upsertCertificate({
-              id: params.certificateId,
-              clientId: wizardState.clientId,
-              title: `${titleName} — ${wizardState.certificateType === 'student_visa' ? 'Student Financial Capacity' : 'Tourist Net Worth'}`,
-              certificateType: wizardState.certificateType,
-              status: wizardState.lifecycleStatus,
-              totalAssetsINR: wizardState.summary.totalAssetsINR,
-              totalAssetsFC: wizardState.summary.totalAssetsFC,
-              currencyCode: wizardState.currencyDetails.currencyCode || 'USD',
-              currencySymbol: wizardState.currencyDetails.currencySymbol || '$',
-              snapshot: snap,
-            });
+              await workspaceApi.upsertCertificate({
+                id: params.certificateId,
+                clientId: wizardState.clientId,
+                title: `${titleName} — ${wizardState.certificateType === 'student_visa' ? 'Student Financial Capacity' : 'Tourist Net Worth'}`,
+                certificateType: wizardState.certificateType,
+                status: wizardState.lifecycleStatus,
+                totalAssetsINR: wizardState.summary.totalAssetsINR,
+                totalAssetsFC: wizardState.summary.totalAssetsFC,
+                currencyCode: wizardState.currencyDetails.currencyCode || 'USD',
+                currencySymbol: wizardState.currencyDetails.currencySymbol || '$',
+                snapshot: snap,
+              });
+            };
 
-            const presign = await workspaceApi.presignDocumentUpload({
-              certificateId: params.certificateId,
-              annexureKey: params.annexureKey,
-              annexureRowId: params.annexureRowId,
-              documentCategory: params.documentCategory,
-              fileName: docName,
-              mimeType,
-              fileSizeBytes,
-            });
+            const certExistsInWorkspace = workspace.certificates.some(
+              (c) => c.id === params.certificateId
+            );
+            if (!certExistsInWorkspace) {
+              await ensureCertSaved();
+            }
+
+            let presign;
+            try {
+              presign = await workspaceApi.presignDocumentUpload({
+                certificateId: params.certificateId,
+                annexureKey: params.annexureKey,
+                annexureRowId: params.annexureRowId,
+                documentCategory: params.documentCategory,
+                fileName: docName,
+                mimeType,
+                fileSizeBytes,
+              });
+            } catch (presignErr) {
+              if (presignErr instanceof ApiError && presignErr.status === 404) {
+                await ensureCertSaved();
+                presign = await workspaceApi.presignDocumentUpload({
+                  certificateId: params.certificateId,
+                  annexureKey: params.annexureKey,
+                  annexureRowId: params.annexureRowId,
+                  documentCategory: params.documentCategory,
+                  fileName: docName,
+                  mimeType,
+                  fileSizeBytes,
+                });
+              } else {
+                throw presignErr;
+              }
+            }
+
+            createdDocId = presign.document.id;
 
             const uploadRes = await fetch(presign.uploadUrl, {
               method: 'PUT',
@@ -970,6 +1005,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
               body: params.file,
             });
             if (!uploadRes.ok) {
+              await workspaceApi.deleteDocument(createdDocId).catch(() => undefined);
               return {
                 success: false,
                 error: `Direct S3 encrypted upload failed (${uploadRes.status}).`,
@@ -985,6 +1021,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
             setSyncError(null);
             return { success: true };
           } catch (err) {
+            if (createdDocId) {
+              await workspaceApi.deleteDocument(createdDocId).catch(() => undefined);
+            }
             const msg =
               err instanceof Error ? err.message : 'S3 upload failed. Verify AWS & Postgres config.';
             setSyncError(msg);

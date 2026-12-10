@@ -326,7 +326,10 @@ def get_workspace(
 
     doc_rows = db.scalars(
         select(DocumentRecord)
-        .where(DocumentRecord.user_id == user.id)
+        .where(
+            DocumentRecord.user_id == user.id,
+            DocumentRecord.upload_confirmed_at.is_not(None),
+        )
         .order_by(DocumentRecord.created_at.desc())
     ).all()
 
@@ -443,10 +446,12 @@ def upsert_certificate(
         )
 
     cert = db.scalar(
-        select(Certificate).where(
+        select(Certificate)
+        .where(
             Certificate.user_id == user.id,
             Certificate.external_cert_key == cert_id,
         )
+        .with_for_update()
     )
     if cert is not None and cert.status == "exported":
         raise HTTPException(
