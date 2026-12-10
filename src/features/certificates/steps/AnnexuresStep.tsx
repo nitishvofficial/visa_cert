@@ -39,6 +39,7 @@ import {
   type StructuredImportedCandidate,
   type StructuredTxtImportResult,
 } from '../../../infrastructure/ocr/local-ocr-adapter.ts';
+import { EntryEvidenceSection } from '../../evidence/EntryEvidenceSection.tsx';
 
 const ANNEXURE_LABELS: Record<ImportTargetAnnexure, string> = {
   immovableProperties: 'Annexure I — Immovable Property',
@@ -674,7 +675,8 @@ export const AnnexuresStep: React.FC = () => {
                 ];
                 const isPresetProp = propertyPresets.includes(row.propertyType);
                 return (
-                  <TableRow key={row.id}>
+                  <React.Fragment key={row.id}>
+                    <TableRow>
                     <TableCell className="space-y-1">
                       <Select
                         aria-label="Property type"
@@ -826,6 +828,20 @@ export const AnnexuresStep: React.FC = () => {
                       </Button>
                     </TableCell>
                   </TableRow>
+                  <TableRow className="bg-[#FBFBFD]/60 hover:bg-[#FBFBFD]/60">
+                    <TableCell colSpan={9} className="pt-0 pb-3">
+                      <EntryEvidenceSection
+                        compact
+                        certificateId={state.certificateId}
+                        clientId={state.clientId}
+                        annexureKey="immovableProperties"
+                        rowId={row.id}
+                        rowLabel={row.propertyType || row.address || 'Immovable Property'}
+                        reviewDecision={state.reviewDecision}
+                      />
+                    </TableCell>
+                  </TableRow>
+                  </React.Fragment>
                 );
               })
             )}
@@ -894,7 +910,8 @@ export const AnnexuresStep: React.FC = () => {
               annexures.bankBalances.map((row) => {
                 const scale = describeINRScale(row.amountINR);
                 return (
-                  <TableRow key={row.id}>
+                  <React.Fragment key={row.id}>
+                    <TableRow>
                     <TableCell>
                       <Select
                         aria-label="Bank account type"
@@ -988,6 +1005,21 @@ export const AnnexuresStep: React.FC = () => {
                       </Button>
                     </TableCell>
                   </TableRow>
+                  <TableRow className="bg-[#FBFBFD]/60 hover:bg-[#FBFBFD]/60">
+                    <TableCell colSpan={7} className="pt-0 pb-3">
+                      <EntryEvidenceSection
+                        compact
+                        certificateId={state.certificateId}
+                        clientId={state.clientId}
+                        annexureKey="bankBalances"
+                        rowId={row.id}
+                        rowLabel={row.bankName || row.accountNumber || 'Bank Account'}
+                        rowMeta={{ accountType: row.accountType }}
+                        reviewDecision={state.reviewDecision}
+                      />
+                    </TableCell>
+                  </TableRow>
+                  </React.Fragment>
                 );
               })
             )}
@@ -1052,7 +1084,8 @@ export const AnnexuresStep: React.FC = () => {
               </TableRow>
             ) : (
               annexures.annualIncomes.map((row) => (
-                <TableRow key={row.id}>
+                <React.Fragment key={row.id}>
+                <TableRow>
                   <TableCell className="space-y-1">
                     <Select
                       aria-label="Annual income category"
@@ -1128,6 +1161,21 @@ export const AnnexuresStep: React.FC = () => {
                     </Button>
                   </TableCell>
                 </TableRow>
+                <TableRow className="bg-[#FBFBFD]/60 hover:bg-[#FBFBFD]/60">
+                  <TableCell colSpan={5} className="pt-0 pb-3">
+                    <EntryEvidenceSection
+                      compact
+                      certificateId={state.certificateId}
+                      clientId={state.clientId}
+                      annexureKey="annualIncomes"
+                      rowId={row.id}
+                      rowLabel={row.earnedBy || row.description || row.category || 'Annual Income'}
+                      rowMeta={{ category: row.category }}
+                      reviewDecision={state.reviewDecision}
+                    />
+                  </TableCell>
+                </TableRow>
+                </React.Fragment>
               ))
             )}
           </TableBody>
@@ -1193,7 +1241,8 @@ export const AnnexuresStep: React.FC = () => {
                 </TableRow>
               ) : (
                 annexures.educationLoans.map((row) => (
-                  <TableRow key={row.id}>
+                  <React.Fragment key={row.id}>
+                  <TableRow>
                     <TableCell>
                       <Input
                         aria-label="Education loan bank name"
@@ -1276,6 +1325,20 @@ export const AnnexuresStep: React.FC = () => {
                       </Button>
                     </TableCell>
                   </TableRow>
+                  <TableRow className="bg-[#FBFBFD]/60 hover:bg-[#FBFBFD]/60">
+                    <TableCell colSpan={7} className="pt-0 pb-3">
+                      <EntryEvidenceSection
+                        compact
+                        certificateId={state.certificateId}
+                        clientId={state.clientId}
+                        annexureKey="educationLoans"
+                        rowId={row.id}
+                        rowLabel={row.bankName || row.accountNumber || 'Education Loan'}
+                        reviewDecision={state.reviewDecision}
+                      />
+                    </TableCell>
+                  </TableRow>
+                  </React.Fragment>
                 ))
               )}
             </TableBody>
@@ -1339,7 +1402,8 @@ export const AnnexuresStep: React.FC = () => {
               </TableRow>
             ) : (
               annexures.familySavings.map((row) => (
-                <TableRow key={row.id}>
+                <React.Fragment key={row.id}>
+                <TableRow>
                   <TableCell className="w-44">
                     <Select
                       aria-label="Family savings category"
@@ -1524,6 +1588,21 @@ export const AnnexuresStep: React.FC = () => {
                     </Button>
                   </TableCell>
                 </TableRow>
+                <TableRow className="bg-[#FBFBFD]/60 hover:bg-[#FBFBFD]/60">
+                  <TableCell colSpan={6} className="pt-0 pb-3">
+                    <EntryEvidenceSection
+                      compact
+                      certificateId={state.certificateId}
+                      clientId={state.clientId}
+                      annexureKey="familySavings"
+                      rowId={row.id}
+                      rowLabel={row.particulars || row.category || 'Family Savings'}
+                      rowMeta={{ category: row.category }}
+                      reviewDecision={state.reviewDecision}
+                    />
+                  </TableCell>
+                </TableRow>
+                </React.Fragment>
               ))
             )}
           </TableBody>

@@ -254,11 +254,26 @@ export interface BackendApprovalEligibility {
   };
   supporting_documents: Array<{
     annexureKey: string;
+    payloadKey?: string;
     annexureLabel: string;
     rowId: string;
     label: string;
     status: 'reviewed_by_ca' | 'uploaded_available' | 'missing' | 'waived';
+    evidenceStatus?: 'evidence_missing' | 'uploaded' | 'pending_verification' | 'verified' | 'rejected' | 'waived';
+    requiredEvidenceLabel?: string;
+    recommendedCategories?: string[];
+    defaultCategory?: string;
     documentCount: number;
+    linkedDocuments?: Array<{
+      id: string;
+      annexureKey: string;
+      annexureRowId: string;
+      fileName: string;
+      documentCategory: string;
+      verificationStatus: string;
+      caRemarks: string;
+      uploadConfirmedAt: string | null;
+    }>;
     waiverReason: string;
   }>;
   missing_document_count: number;

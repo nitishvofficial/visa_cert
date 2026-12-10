@@ -19,6 +19,11 @@ import {
   formatFC,
   formatINR,
 } from '../../domain/rules/certificate-rules.ts';
+import {
+  ENTRY_EVIDENCE_STATUS_LABELS,
+  type EntryEvidenceStatus,
+} from '../../domain/rules/evidence-requirements.ts';
+import { getEntryStatusBadgeVariant } from '../evidence/EntryEvidenceSection.tsx';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card.tsx';
 import { Badge } from '../../components/ui/badge.tsx';
 import { Button } from '../../components/ui/button.tsx';
@@ -85,7 +90,7 @@ export const ReviewApprovalView: React.FC = () => {
 
   useEffect(() => {
     void refreshBackendEligibility();
-  }, [refreshBackendEligibility, state.lifecycleStatus]);
+  }, [refreshBackendEligibility, state.lifecycleStatus, workspace.evidence]);
 
   useEffect(() => {
     setReviewerName(state.reviewDecision.reviewedBy || '');
@@ -503,40 +508,42 @@ export const ReviewApprovalView: React.FC = () => {
                     : 'No annexure document requirements pending.'}
                 </div>
               ) : (
-                docRows.map((doc) => (
-                  <div
-                    key={doc.rowId}
-                    className="flex items-center justify-between gap-2 p-2.5 rounded-[10px] border border-[#E5E5EA] bg-[#F9F9FB]"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium text-[#1D1D1F] truncate">
-                        {doc.annexureLabel}: {doc.label}
-                      </div>
-                      {doc.waiverReason && (
-                        <div className="text-[11px] text-[#9A5B00] truncate">
-                          Waiver: {doc.waiverReason}
-                        </div>
-                      )}
-                    </div>
-                    <Badge
-                      variant={
-                        doc.status === 'reviewed_by_ca'
-                          ? 'emerald'
-                          : doc.status === 'uploaded_available' || doc.status === 'waived'
-                            ? 'amber'
-                            : 'destructive'
-                      }
+                docRows.map((doc) => {
+                  const statusKey: EntryEvidenceStatus =
+                    doc.evidenceStatus ||
+                    (doc.status === 'reviewed_by_ca'
+                      ? 'verified'
+                      : doc.status === 'uploaded_available'
+                        ? 'pending_verification'
+                        : doc.status === 'waived'
+                          ? 'waived'
+                          : 'evidence_missing');
+                  return (
+                    <div
+                      key={doc.rowId}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-[10px] border border-[#E5E5EA] bg-[#F9F9FB]"
                     >
-                      {doc.status === 'reviewed_by_ca'
-                        ? 'Reviewed by CA'
-                        : doc.status === 'uploaded_available'
-                          ? 'Uploaded (Unverified)'
-                          : doc.status === 'waived'
-                            ? 'Waived (Authorized)'
-                            : 'Missing'}
-                    </Badge>
-                  </div>
-                ))
+                      <div className="min-w-0">
+                        <div className="font-medium text-[#1D1D1F] truncate">
+                          {doc.annexureLabel}: {doc.label}
+                        </div>
+                        {doc.requiredEvidenceLabel && (
+                          <div className="text-[11px] text-[#6E6E73] truncate">
+                            Required: {doc.requiredEvidenceLabel}
+                          </div>
+                        )}
+                        {doc.waiverReason && (
+                          <div className="text-[11px] text-[#9A5B00] truncate">
+                            Waiver: {doc.waiverReason}
+                          </div>
+                        )}
+                      </div>
+                      <Badge variant={getEntryStatusBadgeVariant(statusKey)}>
+                        {ENTRY_EVIDENCE_STATUS_LABELS[statusKey]}
+                      </Badge>
+                    </div>
+                  );
+                })
               )}
             </CardContent>
           </Card>

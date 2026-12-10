@@ -43,6 +43,10 @@ import {
   generateSecureId,
   type EncryptedBundle,
 } from '../infrastructure/crypto/encrypted-export.ts';
+import {
+  findDuplicateEvidenceForEntry,
+  getLinkedDocumentsForEntry,
+} from '../domain/rules/evidence-requirements.ts';
 import { ApiError, workspaceApi } from '../infrastructure/api/client.ts';
 import { evaluateFinalExportEligibility } from '../domain/rules/certificate-rules.ts';
 import { useAuth } from './auth-context.tsx';
@@ -113,13 +117,18 @@ export interface WorkspaceContextValue {
     documentCategory: EvidenceCategory;
     file?: File;
     documentName?: string;
-  }) => Promise<{ success: boolean; error?: string }>;
+  }) => Promise<{
+    success: boolean;
+    error?: string;
+    duplicateDetected?: boolean;
+    existingDocumentId?: string;
+  }>;
   updateEvidenceVerification: (
     evidenceId: string,
     status: EvidenceStatus,
     caRemarks: string
-  ) => void;
-  removeEvidence: (evidenceId: string) => Promise<void>;
+  ) => Promise<{ success: boolean; error?: string; document?: EvidenceRecord }>;
+  removeEvidence: (evidenceId: string) => Promise<{ success: boolean; error?: string }>;
   recordAuditEvent: (
     event: Omit<AuditEvent, 'id' | 'timestamp'>
   ) => void;
@@ -913,7 +922,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
       documentCategory: EvidenceCategory;
       file?: File;
       documentName?: string;
-    }): Promise<{ success: boolean; error?: string }> => {
+    }): Promise<{
+      success: boolean;
+      error?: string;
+      duplicateDetected?: boolean;
+      existingDocumentId?: string;
+    }> => {
       const id = generateSecureId('ev');
       let hasBinaryBlob = false;
       let docName = params.documentName?.trim() || 'Supporting Document';
@@ -928,7 +942,30 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
         docName = params.file.name;
         mimeType = params.file.type || 'application/octet-stream';
         fileSizeBytes = params.file.size;
+      }
 
+      // Check for duplicate upload against canonical workspace evidence for this exact financial entry
+      const entryLinkedDocs = getLinkedDocumentsForEntry(
+        workspace.evidence,
+        params.certificateId,
+        params.annexureKey,
+        params.annexureRowId
+      );
+      const existingDup = findDuplicateEvidenceForEntry(
+        entryLinkedDocs,
+        docName,
+        fileSizeBytes
+      );
+      if (existingDup) {
+        return {
+          success: false,
+          duplicateDetected: true,
+          existingDocumentId: existingDup.id,
+          error: `Duplicate evidence detected: "${existingDup.documentName}" is already attached to this financial entry.`,
+        };
+      }
+
+      if (params.file) {
         if (accessMode === 'authenticated') {
           if (wizardState.lifecycleStatus === 'exported' || wizardState.isExported) {
             return {
@@ -1024,6 +1061,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
             if (createdDocId) {
               await workspaceApi.deleteDocument(createdDocId).catch(() => undefined);
             }
+            if (err instanceof ApiError && err.status === 409) {
+              const dupMatch = findDuplicateEvidenceForEntry(
+                getLinkedDocumentsForEntry(
+                  workspace.evidence,
+                  params.certificateId,
+                  params.annexureKey,
+                  params.annexureRowId
+                ),
+                docName,
+                fileSizeBytes
+              );
+              return {
+                success: false,
+                duplicateDetected: true,
+                existingDocumentId: dupMatch?.id,
+                error: err.message || 'Duplicate evidence already attached to this financial entry.',
+              };
+            }
             const msg =
               err instanceof Error ? err.message : 'S3 upload failed. Verify AWS & Postgres config.';
             setSyncError(msg);
@@ -1073,6 +1128,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
     },
     [
       accessMode,
+      workspace.certificates,
+      workspace.evidence,
       workspace.indexedDbConsentGranted,
       appendAudit,
       wizardState,
@@ -1081,30 +1138,74 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const updateEvidenceVerification = useCallback(
-    (evidenceId: string, status: EvidenceStatus, caRemarks: string) => {
+    async (
+      evidenceId: string,
+      status: EvidenceStatus,
+      caRemarks: string
+    ): Promise<{ success: boolean; error?: string; document?: EvidenceRecord }> => {
       const target = workspace.evidence.find((e) => e.id === evidenceId);
+      if (!target) {
+        return { success: false, error: 'Evidence record not found in workspace.' };
+      }
+
+      const statusChanged = target.verificationStatus !== status;
+      const remarksChanged = (target.caRemarks || '') !== caRemarks;
+      if (!statusChanged && !remarksChanged) {
+        return { success: true, document: target };
+      }
+
+      if (accessMode === 'authenticated' && target.storageBackend === 's3') {
+        try {
+          const res = await workspaceApi.updateDocumentVerification(
+            evidenceId,
+            status,
+            caRemarks
+          );
+          const serverDoc = res.document;
+          setWorkspace((prev) => ({
+            ...prev,
+            evidence: prev.evidence.map((e) => (e.id === evidenceId ? serverDoc : e)),
+            auditTrail: appendAudit(prev, {
+              actor: wizardState.caDetails.caName || 'CA Reviewer',
+              action: statusChanged ? 'VERIFY_EVIDENCE' : 'UPDATE_EVIDENCE_REMARKS',
+              entityType: 'evidence',
+              entityId: evidenceId,
+              summary: statusChanged
+                ? `Updated evidence ${serverDoc.documentName} status to ${serverDoc.verificationStatus}`
+                : `Updated CA remarks for evidence ${serverDoc.documentName}`,
+            }),
+          }));
+          setSyncError(null);
+          return { success: true, document: serverDoc };
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Failed to save evidence verification to server.';
+          handleApiSyncError(err, msg);
+          return { success: false, error: msg };
+        }
+      }
+
+      const updatedDoc: EvidenceRecord = {
+        ...target,
+        verificationStatus: status,
+        caRemarks,
+      };
       setWorkspace((prev) => ({
         ...prev,
-        evidence: prev.evidence.map((e) =>
-          e.id === evidenceId ? { ...e, verificationStatus: status, caRemarks } : e
-        ),
+        evidence: prev.evidence.map((e) => (e.id === evidenceId ? updatedDoc : e)),
         auditTrail: appendAudit(prev, {
           actor: wizardState.caDetails.caName || 'CA Reviewer',
-          action: 'VERIFY_EVIDENCE',
+          action: statusChanged ? 'VERIFY_EVIDENCE' : 'UPDATE_EVIDENCE_REMARKS',
           entityType: 'evidence',
           entityId: evidenceId,
-          summary: `Marked evidence ${evidenceId} as ${status}`,
+          summary: statusChanged
+            ? `Updated evidence ${updatedDoc.documentName} status to ${status}`
+            : `Updated CA remarks for evidence ${updatedDoc.documentName}`,
         }),
       }));
-
-      if (accessMode === 'authenticated' && target?.storageBackend === 's3') {
-        void workspaceApi
-          .updateDocumentVerification(evidenceId, status, caRemarks)
-          .then(() => setSyncError(null))
-          .catch((err) =>
-            handleApiSyncError(err, 'Failed to sync evidence verification to server.')
-          );
-      }
+      return { success: true, document: updatedDoc };
     },
     [
       appendAudit,
@@ -1116,26 +1217,40 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const removeEvidence = useCallback(
-    async (evidenceId: string) => {
+    async (evidenceId: string): Promise<{ success: boolean; error?: string }> => {
       const target = workspace.evidence.find((e) => e.id === evidenceId);
-      if (accessMode === 'authenticated' && target?.storageBackend === 's3') {
-        await workspaceApi.deleteDocument(evidenceId);
-      } else {
-        await deleteEvidenceBlob(evidenceId);
+      try {
+        if (accessMode === 'authenticated' && target?.storageBackend === 's3') {
+          await workspaceApi.deleteDocument(evidenceId);
+        } else {
+          await deleteEvidenceBlob(evidenceId);
+        }
+        setWorkspace((prev) => ({
+          ...prev,
+          evidence: prev.evidence.filter((e) => e.id !== evidenceId),
+          auditTrail: appendAudit(prev, {
+            actor: wizardState.caDetails.caName || 'Practitioner',
+            action: 'DELETE_EVIDENCE',
+            entityType: 'evidence',
+            entityId: evidenceId,
+            summary: `Deleted evidence record ${target?.documentName || evidenceId}`,
+          }),
+        }));
+        setSyncError(null);
+        return { success: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to delete evidence record.';
+        handleApiSyncError(err, msg);
+        return { success: false, error: msg };
       }
-      setWorkspace((prev) => ({
-        ...prev,
-        evidence: prev.evidence.filter((e) => e.id !== evidenceId),
-        auditTrail: appendAudit(prev, {
-          actor: wizardState.caDetails.caName || 'Practitioner',
-          action: 'DELETE_EVIDENCE',
-          entityType: 'evidence',
-          entityId: evidenceId,
-          summary: `Deleted evidence record ${evidenceId}`,
-        }),
-      }));
     },
-    [appendAudit, wizardState.caDetails.caName, workspace.evidence, accessMode]
+    [
+      appendAudit,
+      wizardState.caDetails.caName,
+      workspace.evidence,
+      accessMode,
+      handleApiSyncError,
+    ]
   );
 
   const recordExchangeRateHistory = useCallback(
