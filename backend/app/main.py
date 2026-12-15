@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError, SQLAlchemyError
 
 from app.annexures.router import router as annexures_router
+from app.ai_guide.router import router as ai_guide_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.ca_profiles.router import router as ca_profiles_router
@@ -166,6 +167,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             "supabaseAuthConfigured": settings.supabase_configured,
             "s3StorageConfigured": settings.s3_configured,
             "s3EncryptionMode": validation["s3EncryptionMode"],
+            "aiGuideConfigured": settings.lyzr_configured,
             "invalidConfigFields": validation["invalidVars"],
             "redisConfigured": False,
         }
@@ -180,6 +182,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(calculations_router)
     app.include_router(documents_router)
     app.include_router(audit_router)
+    app.include_router(ai_guide_router)
 
     return app
 

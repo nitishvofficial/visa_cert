@@ -430,3 +430,45 @@ export const workspaceApi = {
       body: JSON.stringify(event),
     }),
 };
+
+export interface AiGuideStatusResponse {
+  configured: boolean;
+  readOnly: boolean;
+  knowledgeBase: string;
+}
+
+export interface AiGuideChatResponse {
+  reply: string;
+  sessionId: string;
+  status: string;
+}
+
+export const aiGuideApi = {
+  getStatus: () => apiRequest<AiGuideStatusResponse>('/api/ai-guide/status'),
+  chat: async (payload: {
+    message: string;
+    sessionId?: string | null;
+    contextSection?: string | null;
+  }): Promise<AiGuideChatResponse> => {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), 35_000);
+    try {
+      return await apiRequest<AiGuideChatResponse>('/api/ai-guide/chat', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new ApiError(
+          504,
+          'VisaCert AI Guide request timed out. Please retry.',
+          'AI_GUIDE_CLIENT_TIMEOUT'
+        );
+      }
+      throw err;
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
+  },
+};

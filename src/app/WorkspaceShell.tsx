@@ -11,6 +11,7 @@ import {
   LogOut,
   Menu,
   Settings,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -53,6 +54,11 @@ const TemplatesView = lazy(() =>
     default: m.TemplatesView,
   }))
 );
+const AiGuideView = lazy(() =>
+  import('../features/ai-guide/AiGuideView.tsx').then((m) => ({
+    default: m.AiGuideView,
+  }))
+);
 const SettingsView = lazy(() =>
   import('../features/settings/SettingsView.tsx').then((m) => ({
     default: m.SettingsView,
@@ -72,6 +78,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'financial_records', label: 'Financial Records', icon: FileSpreadsheet },
   { id: 'review', label: 'Review & Approval', icon: ClipboardCheck },
   { id: 'templates', label: 'Templates', icon: FolderOpen },
+  { id: 'ai_guide', label: 'AI Guide', icon: Sparkles },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -319,6 +326,7 @@ export const WorkspaceShell: React.FC = () => {
             )}
             {activeSection === 'review' && <ReviewApprovalView />}
             {activeSection === 'templates' && <TemplatesView />}
+            {activeSection === 'ai_guide' && <AiGuideView />}
             {activeSection === 'settings' && <SettingsView />}
           </Suspense>
         </main>

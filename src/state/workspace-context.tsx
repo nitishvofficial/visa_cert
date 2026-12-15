@@ -59,6 +59,7 @@ export type WorkspaceSection =
   | 'financial_records'
   | 'review'
   | 'templates'
+  | 'ai_guide'
   | 'settings';
 
 export interface WorkspaceContextValue {

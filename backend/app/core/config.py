@@ -105,6 +105,15 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("S3_PRESIGNED_URL_EXPIRY", "S3_PRESIGN_EXPIRY_SECONDS"),
     )
 
+    # Lyzr Agent API (Read-Only VisaCert AI Guide — server-side only, never exposed to browser)
+    lyzr_api_url: str = Field(
+        default="https://agent-prod.studio.lyzr.ai/v3/inference/chat/",
+        alias="LYZR_API_URL",
+    )
+    lyzr_api_key: str = Field(default="", alias="LYZR_API_KEY")
+    lyzr_agent_id: str = Field(default="", alias="LYZR_AGENT_ID")
+    lyzr_timeout_seconds: float = Field(default=30.0, alias="LYZR_TIMEOUT_SECONDS")
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
@@ -142,6 +151,15 @@ class Settings(BaseSettings):
             and self.aws_access_key_id.strip()
             and self.aws_secret_access_key.strip()
             and S3_BUCKET_NAME_RE.match(bucket)
+        )
+
+    @property
+    def lyzr_configured(self) -> bool:
+        url = self.lyzr_api_url.strip()
+        return bool(
+            self.lyzr_api_key.strip()
+            and self.lyzr_agent_id.strip()
+            and url.startswith("https://")
         )
 
     def validate_startup_config(self) -> dict[str, Any]:
